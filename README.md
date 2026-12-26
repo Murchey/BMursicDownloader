@@ -139,15 +139,14 @@ python tools/adb_install_auto.py app/build/outputs/apk/androidTest/debug/app-deb
 
 ## GitHub Actions：手动选择 ABI → 草稿 Release
 
-`.github/workflows/android.yml` 有两种运行方式：
+`.github/workflows/android.yml` **只在手动触发时运行**，不会在每次 commit / push 或 pull request 时自动启动。
 
-- **push / pull request**：`verify` 任务用 JDK 21 运行 `:app:testDebugUnitTest`（先安装 Ubuntu 的 FFmpeg 做真实转码集成测试），再运行 `:app:lintDebug`；不创建 Release。
-- **手动运行**：在 GitHub 的 **Actions → Android CI → Run workflow** 中：
-  1. 从 `abi` 下拉框选择 `arm64-v8a`、`x86_64` 或 `both`（`both` 会分别构建两个 APK，并上传到同一个草稿）。
-  2. `release_tag` 可选；留空时单 ABI 用 `v<版本>-<abi>`，`both` 用 `v<版本>`。重复运行相同 tag 会更新已有**草稿**里的同名附件；若该 tag 已经是已发布 Release，则拒绝修改。
-  3. 先通过测试和 lint；再对选中的每个 ABI 运行 `:app:assembleRelease -Pabi=<abi>`，生成 `BMusicDownloader-<abi>-release-<版本>.apk` 和对应的 `.sha256`。
-  4. 用 `apksigner` 校验签名后，通过 GitHub API 创建或更新 **draft Release** 并上传 APK / 校验值。工作流不会执行发布操作。
-  5. 运行摘要会给出草稿链接；请到仓库的 **Releases → Drafts** 检查附件、写发布说明，确认无误后手动点击 **Publish release**。
+在 GitHub 的 **Actions → Android CI → Run workflow** 中：
+1. 从 `abi` 下拉框选择 `arm64-v8a`、`x86_64` 或 `both`（`both` 会分别构建两个 APK，并上传到同一个草稿）。
+2. `release_tag` 可选；留空时单 ABI 用 `v<版本>-<abi>`，`both` 用 `v<版本>`。重复运行相同 tag 会更新已有**草稿**里的同名附件；若该 tag 已经是已发布 Release，则拒绝修改。
+3. 先由 `verify` 任务运行测试和 lint；再对选中的每个 ABI 运行 `:app:assembleRelease -Pabi=<abi>`，生成 `BMusicDownloader-<abi>-release-<版本>.apk` 和对应的 `.sha256`。
+4. 用 `apksigner` 校验签名后，通过 GitHub API 创建或更新 **draft Release** 并上传 APK / 校验值。工作流不会执行发布操作。
+5. 运行摘要会给出草稿链接；请到仓库的 **Releases → Drafts** 检查附件、写发布说明，确认无误后手动点击 **Publish release**。
 
 只有手动触发的草稿发布任务需要 `contents: write` 的 `GITHUB_TOKEN` 权限；不需要额外的密钥库 Secret，因为 release 使用的是公开的个人签名。草稿 Release 在手动发布前不会出现在公开 Releases 列表中。
 
