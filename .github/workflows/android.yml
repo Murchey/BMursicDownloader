@@ -17,8 +17,10 @@ on:
         required: false
         type: string
 
+# 本工作流仅手动触发。草稿 Release 需要写权限；
+# 仓库默认 Workflow permissions 为只读，必须在工作流顶层声明，不能只在 job 层声明。
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-${{ github.workflow }}-${{ github.ref }}
@@ -61,8 +63,6 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    permissions:
-      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       REQUESTED_ABI: ${{ inputs.abi }}

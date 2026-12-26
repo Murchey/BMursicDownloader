@@ -148,7 +148,7 @@ python tools/adb_install_auto.py app/build/outputs/apk/androidTest/debug/app-deb
 4. 用 `apksigner` 校验签名后，通过 GitHub API 创建或更新 **draft Release** 并上传 APK / 校验值。工作流不会执行发布操作。
 5. 运行摘要会给出草稿链接；请到仓库的 **Releases → Drafts** 检查附件、写发布说明，确认无误后手动点击 **Publish release**。
 
-只有手动触发的草稿发布任务需要 `contents: write` 的 `GITHUB_TOKEN` 权限；不需要额外的密钥库 Secret，因为 release 使用的是公开的个人签名。草稿 Release 在手动发布前不会出现在公开 Releases 列表中。
+工作流只在手动触发时运行，并在工作流顶层声明 `permissions: contents: write` 供创建草稿 Release 使用（仓库默认的 Workflow permissions 为只读，只在 job 层声明会被限制）；不需要额外的密钥库 Secret，因为 release 使用的是公开的个人签名。草稿 Release 在手动发布前不会出现在公开 Releases 列表中。
 
 ## 公开签名与下载来源
 
