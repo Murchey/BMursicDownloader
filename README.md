@@ -62,24 +62,45 @@ MP3 / M4A 是音频容器，没有可以显示视频子画面的画面轨。本�
 - 已在 `PRIVATE_TEST_DATA` 中的两份 B 站真实缓存（各约 3.5 MB 音频，带 2560×1440 封面，其中一份有 35 句 AI 字幕）上完成电脑 FFmpeg 集成测试：MP3 的 SYLT 35 句可逐条读回，APIC 封面、USLT 歌词与其他标签保持不变。仓库不会提交这个目录。
 - 已在 **Redmi Note 11 5G（Android 13、arm64-v8a）** 上通过自动点击安装脚本与 ADB 验证 1.1.0：ZIP 导入两首，为第一首导入 3 句的 `custom_lyrics.lrc`，保存后导出 MP3；独立解析导出文件的 ID3v2.4，SYLT 条目为 `(1000ms, 自定义歌词第一句)`、`(5500ms, 自定义歌词第二句)`、`(9250ms, 自定义歌词第三句)`，USLT LRC 与 320 kbps 音频、2560×1440 封面、标题标签也都正确。
 - 同一设备上通过原生 FFmpegKit 插桩测试验证 MP3 的 SYLT 往返、M4A 的歌词标签、两种编码器与封面图流。
+- 已在本机实际跑通 ABI 分离打包：`arm64-v8a` 包只含 `arm64-v8a` 原生库，`x86_64` 包只含 `x86_64` 原生库；两个 APK 版本均为 1.1.0，使用同一公开签名，文件名都以 `1.1.0.apk` 结尾。
 - 其他机型、Android 8–12 与旧版 `.blv` 缓存尚未逐项实机验证；`.blv/.flv` 回退属于兼容性尝试。
 
 ## 构建
 
 要求：JDK 17 或更新（CI 用 JDK 21）、Android SDK Platform 35、Android Build-Tools 35；可访问 Google Maven / Maven Central 下载依赖。Gradle wrapper 会使用 Gradle 8.9。
 
+当前版本在 `gradle.properties` 的 `APP_VERSION_NAME` / `APP_VERSION_CODE` 中维护（现为 `1.1.0` / `2`）；发布新版本时同时修改这两项。
+
+### 本地 ABI 分离打包
+
 ```powershell
-# 在 Windows 上生成签名 release APK，并复制到 dist\
+# 默认：分别构建 arm64-v8a 与 x86_64 两个签名 release APK
 .\build_release_apk.bat
-# 或者直接使用 Gradle
-.\gradlew.bat :app:assembleRelease
-# 调试包
+# 只构建一个 ABI
+.\build_release_apk.bat arm64-v8a
+.\build_release_apk.bat x86_64
+# 等价的专用批处理入口
+.\build_release_arm64.bat
+.\build_release_x86_64.bat
+```
+
+输出文件位于 `dist\`，APK 文件名末尾带版本号：
+
+- `dist\BMusicDownloader-arm64-v8a-release-<版本>.apk`
+- `dist\BMusicDownloader-x86_64-release-<版本>.apk`
+
+`build_release_apk.bat` 会对每个选中的 ABI 运行 `:app:assembleRelease -Pabi=<abi>`，复制到独立文件并打印每个 APK 的 SHA-256；无参数等于 `all`，不会生成同时包含两个 ABI 的合并包。需要配置 `ANDROID_HOME` 或 `local.properties`；仓库不会提交本机的 SDK 路径。
+
+也可以直接使用 Gradle（产物仍在 `app/build/outputs/apk/release/app-release.apk`）：
+
+```powershell
+.\gradlew.bat :app:assembleRelease -Pabi=arm64-v8a  # 只含 arm64-v8a
+.\gradlew.bat :app:assembleRelease -Pabi=x86_64    # 只含 x86_64
+.\gradlew.bat :app:assembleRelease                 # 仅开发调试用：两个 ABI 合并
 .\gradlew.bat :app:assembleDebug
 ```
 
-Linux / macOS：`chmod +x gradlew && ./gradlew :app:assembleRelease`。
-
-`build_release_apk.bat` 会执行 `:app:assembleRelease`，把 `app/build/outputs/apk/release/app-release.apk` 复制为 `dist/BMusicDownloader-release.apk`，并输出大小与 SHA-256。需要配置 `ANDROID_HOME` 或 `local.properties`；仓库不会提交本机的 SDK 路径。
+Linux / macOS：`chmod +x gradlew` 后用 `./gradlew :app:assembleRelease -Pabi=<abi>`。
 
 ### 测试
 
@@ -109,24 +130,26 @@ adb shell am instrument -w -r -e class com.bmursic.bmusicdownloader.data.FfmpegI
 在 MIUI / HyperOS 等手机上，`adb install` 会弹出“继续安装”等确认框。`tools/adb_install_auto.py` 会一边执行安装，一边通过 `uiautomator` 查找系统安装器窗口并自动点击“继续安装 / 安装 / 允许”等确认，不需要在手机上手动点；它不会点击“取消”，也不会修改系统设置。
 
 ```powershell
-python tools/adb_install_auto.py dist/BMusicDownloader-release.apk --serial YOUR_SERIAL
+python tools/adb_install_auto.py dist/BMusicDownloader-arm64-v8a-release-1.1.0.apk --serial YOUR_SERIAL
 python tools/adb_install_auto.py app/build/outputs/apk/debug/app-debug.apk --serial YOUR_SERIAL
 python tools/adb_install_auto.py app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --serial YOUR_SERIAL --test
 ```
 
 脚本依赖 Python 3（仅标准库）与 adb；设备序列号来自 `adb devices`。本轮真机验收通过该脚本安装最终 release 与插桩 APK，然后在同一台 Redmi Note 11 5G 上完成导入、改名、保存目录、两次导出和 `ffprobe` 核对。
 
-## 持续集成
+## GitHub Actions：手动选择 ABI → 草稿 Release
 
-`.github/workflows/android.yml` 在 push、pull request 和手动触发时：
+`.github/workflows/android.yml` 有两种运行方式：
 
-1. 用 JDK 21 运行 `:app:testDebugUnitTest`（安装 Ubuntu 的 FFmpeg 后执行真实转码集成测试）；
-2. 运行 `:app:lintDebug`；
-3. 用仓库内公开签名构建 `:app:assembleRelease`；
-4. 用 `apksigner` 校验 v2 签名并打印 SHA-256；
-5. 上传 `BMusicDownloader-release` artifact（保留 14 天）。
+- **push / pull request**：`verify` 任务用 JDK 21 运行 `:app:testDebugUnitTest`（先安装 Ubuntu 的 FFmpeg 做真实转码集成测试），再运行 `:app:lintDebug`；不创建 Release。
+- **手动运行**：在 GitHub 的 **Actions → Android CI → Run workflow** 中：
+  1. 从 `abi` 下拉框选择 `arm64-v8a`、`x86_64` 或 `both`（`both` 会分别构建两个 APK，并上传到同一个草稿）。
+  2. `release_tag` 可选；留空时单 ABI 用 `v<版本>-<abi>`，`both` 用 `v<版本>`。重复运行相同 tag 会更新已有**草稿**里的同名附件；若该 tag 已经是已发布 Release，则拒绝修改。
+  3. 先通过测试和 lint；再对选中的每个 ABI 运行 `:app:assembleRelease -Pabi=<abi>`，生成 `BMusicDownloader-<abi>-release-<版本>.apk` 和对应的 `.sha256`。
+  4. 用 `apksigner` 校验签名后，通过 GitHub API 创建或更新 **draft Release** 并上传 APK / 校验值。工作流不会执行发布操作。
+  5. 运行摘要会给出草稿链接；请到仓库的 **Releases → Drafts** 检查附件、写发布说明，确认无误后手动点击 **Publish release**。
 
-CI 不需要密钥库 Secret，因为 release 使用的是公开的个人签名。Actions 产物来自该提交的构建；不要把它当作某个官方发布渠道。
+只有手动触发的草稿发布任务需要 `contents: write` 的 `GITHUB_TOKEN` 权限；不需要额外的密钥库 Secret，因为 release 使用的是公开的个人签名。草稿 Release 在手动发布前不会出现在公开 Releases 列表中。
 
 ## 公开签名与下载来源
 
@@ -155,7 +178,9 @@ app/src/test/      JVM 单元测试、电脑 FFmpeg 集成测试、真实缓存�
 app/src/androidTest/ 原生 FFmpegKit 插桩测试
 signing/           公开签名（有意提交）
 .github/workflows/ GitHub Actions CI
-build_release_apk.bat  Windows 一键签名 release 打包
+build_release_apk.bat  Windows ABI 分离签名打包（默认两个 ABI）
+build_release_arm64.bat / build_release_x86_64.bat  单 ABI 批处理入口
+gradle.properties    版本号与构建属性
 tools/adb_install_auto.py 真机安装时自动点击系统安装确认
 THIRD_PARTY_NOTICES.md / LICENSE
 docs/screenshots/  界面截图
@@ -169,7 +194,7 @@ docs/screenshots/  界面截图
 
 ## 已知限制
 
-- 应用只面向 Android 8.0 及以上（minSdk 26）；APK 只包含 FFmpegKit 支持的 `arm64-v8a` 与 `x86_64`，不包含 32 位 FFmpeg。
+- 应用只面向 Android 8.0 及以上（minSdk 26）；每个 ABI 包只含对应原生库，可用 ABI 为 `arm64-v8a` 与 `x86_64`，不包含 32 位 FFmpeg。
 - MP3 的逐句歌词是 SYLT 标签，实际显示与高亮取决于播放器支持；M4A 仅有带时间戳的 LRC `©lyr` 文本；“多语言缓存字幕选择”当前未实现，按默认顺序取一份。
 - 不能绕过 Android 的分区存储直接选择 `Android/data`；请把缓存目录或 ZIP 放到可访问位置。
 - 仅支持 ZIP 与 B 站当前 `entry.json + audio.m4s` 缓存结构；旧式缓存只做音频文件回退，旧式分片含义与更多变体需要额外验证。

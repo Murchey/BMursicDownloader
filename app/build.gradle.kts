@@ -6,6 +6,21 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val appVersionName = providers.gradleProperty("APP_VERSION_NAME").getOrElse("1.1.0")
+val appVersionCode = providers.gradleProperty("APP_VERSION_CODE").getOrElse("2").toIntOrNull()
+    ?: error("APP_VERSION_CODE 必须是整数")
+
+// -Pabi=arm64-v8a / x86_64 只构建指定 ABI；默认或用 both 时构建全部受支持 ABI。
+val supportedAbis = listOf("arm64-v8a", "x86_64")
+val requestedAbi = providers.gradleProperty("abi").orNull?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+val selectedAbis: List<String> = if (requestedAbi == null || requestedAbi == "all" || requestedAbi == "both") {
+    supportedAbis
+} else if (requestedAbi in supportedAbis) {
+    listOf(requestedAbi)
+} else {
+    error("不支持的 ABI '$requestedAbi'。可选值：arm64-v8a、x86_64、both。")
+}
+
 android {
     namespace = "com.bmursic.bmusicdownloader"
     compileSdk = 35
@@ -14,13 +29,13 @@ android {
         applicationId = "com.bmursic.bmusicdownloader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
         // FFmpegKit 的 FFmpeg 原生库只发布 64 位 ABI；不要把只有 32 位辅助库的 APK 发给 32 位设备。
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += selectedAbis
         }
     }
 
