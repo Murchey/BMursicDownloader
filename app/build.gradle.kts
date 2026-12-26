@@ -6,8 +6,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = providers.gradleProperty("APP_VERSION_NAME").getOrElse("1.1.0")
-val appVersionCode = providers.gradleProperty("APP_VERSION_CODE").getOrElse("2").toIntOrNull()
+val appVersionName = providers.gradleProperty("APP_VERSION_NAME").getOrElse("1.0.0")
+val appVersionCode = providers.gradleProperty("APP_VERSION_CODE").getOrElse("20261226").toIntOrNull()
     ?: error("APP_VERSION_CODE 必须是整数")
 
 // -Pabi=arm64-v8a / x86_64 只构建指定 ABI；默认或用 both 时构建全部受支持 ABI。
