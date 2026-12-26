@@ -47,6 +47,7 @@ fun BMusicDownloaderApp(viewModel: BMusicDownloaderViewModel = viewModel()) {
     val snackbarHostState = remember { SnackbarHostState() }
     var editingTrackId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCoverTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingLyricsTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
     var errorDialog by remember { mutableStateOf<ErrorDialogData?>(null) }
 
@@ -63,6 +64,11 @@ fun BMusicDownloaderApp(viewModel: BMusicDownloaderViewModel = viewModel()) {
         val target = pendingCoverTarget
         pendingCoverTarget = null
         if (uri != null && target != null) viewModel.importCustomCover(target, uri)
+    }
+    val lyricsPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = pendingLyricsTarget
+        pendingLyricsTarget = null
+        if (uri != null && target != null) viewModel.importCustomLyrics(target, uri)
     }
 
     LaunchedEffect(state.notice?.id) {
@@ -131,6 +137,12 @@ fun BMusicDownloaderApp(viewModel: BMusicDownloaderViewModel = viewModel()) {
                 pendingCoverTarget = trackId
                 coverPicker.launch("image/*")
             },
+            onRequestLyricsFile = { trackId ->
+                pendingLyricsTarget = trackId
+                // OEM 文件管理器对 .lrc 的 MIME 识别不一致（例如 MIUI 报 application/lrc）。
+                // 这里不做 MIME 过滤，选中后再严格校验 LRC 时间戳。
+                lyricsPicker.launch(arrayOf("*/*"))
+            },
         )
     }
 
@@ -140,7 +152,7 @@ fun BMusicDownloaderApp(viewModel: BMusicDownloaderViewModel = viewModel()) {
             icon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
             title = { Text("清空这批声音？") },
             text = {
-                Text("会移除当前的 ${state.tracks.size} 首曲目、改名和封面选择；已经导出到保存目录的文件不会受影响。")
+                Text("会移除当前的 ${state.tracks.size} 首曲目、改名、封面与歌词选择；已经导出到保存目录的文件不会受影响。")
             },
             confirmButton = {
                 TextButton(
@@ -197,4 +209,3 @@ fun BMusicDownloaderApp(viewModel: BMusicDownloaderViewModel = viewModel()) {
         )
     }
 }
-

@@ -14,8 +14,8 @@ android {
         applicationId = "com.bmursic.bmusicdownloader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
         // FFmpegKit 的 FFmpeg 原生库只发布 64 位 ABI；不要把只有 32 位辅助库的 APK 发给 32 位设备。

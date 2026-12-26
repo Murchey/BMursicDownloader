@@ -1,6 +1,7 @@
 package com.bmursic.bmusicdownloader.core.ffmpeg
 
 import com.bmursic.bmusicdownloader.core.model.AudioFormat
+import com.bmursic.bmusicdownloader.core.lyrics.Id3SyltWriter
 import com.bmursic.bmusicdownloader.core.scan.BiliCacheReader
 import com.bmursic.bmusicdownloader.core.text.LrcFormatter
 import org.json.JSONObject
@@ -63,6 +64,7 @@ class PrivateFixtureIntegrationTest {
             ),
         )
         runHost(listOf("ffmpeg") + args)
+        Id3SyltWriter.inject(mp3, subtitle.cues, subtitle.languageCode)
         assertTrue(mp3.length() > 2_000_000L)
         val mp3Probe = probe(mp3)
         val mp3Format = mp3Probe.getJSONObject("format")
@@ -78,6 +80,12 @@ class PrivateFixtureIntegrationTest {
         assertEquals("mjpeg", streams.getJSONObject(1).getString("codec_name"))
         assertEquals(1, streams.getJSONObject(1).getJSONObject("disposition").getInt("attached_pic"))
         assertTrue(streams.getJSONObject(1).getInt("width") >= 1000)
+        val sylt = Id3SyltWriter.read(mp3)
+        requireNotNull(sylt) { "真实缓存导出后没有 SYLT 帧" }
+        assertEquals("zho", sylt!!.language)
+        assertEquals(subtitle.cues.size, sylt.lines.size)
+        assertEquals(subtitle.cues.first().startMs, sylt.lines.first().timeMs)
+        assertEquals(subtitle.cues.first().text, sylt.lines.first().text)
 
         // 第二首：M4A + 缓存封面 + 无字幕（夹具本身没有字幕），验证 AAC 转码与无歌词标签。
         val titleTwo = "BMusicDownloader测试 · 小小奇迹"
@@ -130,4 +138,3 @@ class PrivateFixtureIntegrationTest {
         process.waitFor() == 0
     }.getOrDefault(false)
 }
-

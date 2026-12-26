@@ -1,6 +1,9 @@
 package com.bmursic.bmusicdownloader.core.ffmpeg
 
 import com.bmursic.bmusicdownloader.core.model.AudioFormat
+import com.bmursic.bmusicdownloader.core.model.SubtitleCue
+import com.bmursic.bmusicdownloader.core.lyrics.Id3SyltWriter
+import com.bmursic.bmusicdownloader.core.lyrics.SyltLine
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -51,7 +54,7 @@ class FfmpegHostIntegrationTest {
     }
 
     @Test
-    fun `MP3 output contains 320k audio attached cover and exact multiline lyrics`() {
+    fun `MP3 output contains 320k audio attached cover exact lyrics and SYLT`() {
         val probe = exportAndProbe(AudioFormat.MP3, withCover = true, withLyrics = true)
         assertEmbedded(probe, AudioFormat.MP3)
         val output = File(root, "result.mp3")
@@ -98,6 +101,9 @@ class FfmpegHostIntegrationTest {
             ),
         )
         runHost(listOf("ffmpeg") + arguments)
+        if (format == AudioFormat.MP3 && withLyrics) {
+            Id3SyltWriter.inject(output, TEST_CUES, "zh-CN")
+        }
         return probe(output)
     }
 
@@ -129,6 +135,12 @@ class FfmpegHostIntegrationTest {
         assertEquals(320, picture.getInt("height"))
         val audioBitrate = audio.optString("bit_rate").toLongOrNull() ?: 0L
         if (format == AudioFormat.MP3) assertEquals(320_000L, audioBitrate)
+        if (format == AudioFormat.MP3) {
+            val sylt = Id3SyltWriter.read(File(root, "result.mp3"))
+            requireNotNull(sylt) { "MP3 没有写入 SYLT 歌词帧" }
+            assertEquals("zho", sylt!!.language)
+            assertEquals(TEST_CUES.map { SyltLine(it.startMs, it.text) }, sylt.lines)
+        }
     }
 
     private fun probe(file: File): JSONObject = JSONObject(
@@ -156,5 +168,9 @@ class FfmpegHostIntegrationTest {
 
     private companion object {
         const val LYRICS = "[ti:测试标题]\n[ar:UP 主]\n[by:BMusicDownloader]\n[00:00.40]第一句歌词\n[00:01.10]第二句歌词"
+        val TEST_CUES = listOf(
+            SubtitleCue(400L, 1_000L, "第一句歌词"),
+            SubtitleCue(1_100L, 2_000L, "第二句歌词"),
+        )
     }
 }

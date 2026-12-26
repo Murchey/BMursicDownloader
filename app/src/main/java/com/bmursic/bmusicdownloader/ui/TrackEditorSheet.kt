@@ -2,6 +2,7 @@ package com.bmursic.bmusicdownloader.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import com.bmursic.bmusicdownloader.core.model.AudioFormat
 import com.bmursic.bmusicdownloader.core.text.OutputNaming
 import com.bmursic.bmusicdownloader.data.CoverChoice
+import com.bmursic.bmusicdownloader.data.LyricsChoice
 import com.bmursic.bmusicdownloader.data.TrackDraft
 import com.bmursic.bmusicdownloader.ui.components.TrackArtwork
 import java.util.Locale
@@ -75,12 +77,13 @@ fun TrackEditorSheet(
     onSave: (TrackDraft) -> Unit,
     onDismiss: () -> Unit,
     onRequestCustomCover: (String) -> Unit,
+    onRequestLyricsFile: (String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var outputName by rememberSaveable(draft.id) { mutableStateOf(draft.outputName) }
     var selected by rememberSaveable(draft.id) { mutableStateOf(draft.selected) }
     var coverChoice by rememberSaveable(draft.id) { mutableStateOf(draft.coverChoice) }
-    var useSubtitles by rememberSaveable(draft.id) { mutableStateOf(draft.useSubtitles) }
+    var lyricsChoice by rememberSaveable(draft.id) { mutableStateOf(draft.lyricsChoice) }
     val trimmedName = outputName.trim()
     val nameError = remember(trimmedName) { OutputNaming.validate(trimmedName) }
 
@@ -88,6 +91,13 @@ fun TrackEditorSheet(
     LaunchedEffect(draft.customCoverPath, draft.coverChoice) {
         if (draft.customCoverPath != null && draft.coverChoice == CoverChoice.CUSTOM) {
             coverChoice = CoverChoice.CUSTOM
+        }
+    }
+
+    // A newly picked .lrc file is parsed asynchronously by the ViewModel; adopt its source choice here.
+    LaunchedEffect(draft.customLyrics, draft.lyricsChoice) {
+        if (draft.customLyrics != null && draft.lyricsChoice == LyricsChoice.CUSTOM) {
+            lyricsChoice = LyricsChoice.CUSTOM
         }
     }
 
@@ -100,7 +110,6 @@ fun TrackEditorSheet(
         dragHandle = { BottomSheetDefaults.DragHandle(color = MaterialTheme.colorScheme.outlineVariant) },
     ) {
         val colors = MaterialTheme.colorScheme
-        val subtitle = draft.track.defaultSubtitle
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -220,54 +229,14 @@ fun TrackEditorSheet(
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))
             Spacer(Modifier.height(15.dp))
 
-            Text("字幕歌词", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-            Spacer(Modifier.height(2.dp))
-            if (subtitle == null) {
-                Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
-                    Row(modifier = Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Subtitles, contentDescription = null, tint = colors.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(19.dp))
-                        Spacer(Modifier.width(9.dp))
-                        Text("这份缓存没有字幕，将只导出音频与封面。", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    }
-                }
-            } else {
-                Text("字幕会转为带时间戳的 LRC 歌词，写入音频的 lyrics 标签。", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                Spacer(Modifier.height(9.dp))
-                Surface(
-                    shape = RoundedCornerShape(23.dp),
-                    color = colors.surfaceContainerLow,
-                    border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("内嵌缓存字幕", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
-                            Text(
-                                "${subtitle.label} · ${subtitle.cues.size} 句",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!embedLyrics) {
-                                Text(
-                                    "导出设置里的「内嵌字幕歌词」已关闭，本次不会写入歌词。",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.secondary,
-                                )
-                            }
-                        }
-                        Switch(checked = useSubtitles, onCheckedChange = { useSubtitles = it })
-                    }
-                }
-                if (useSubtitles) {
-                    Spacer(Modifier.height(8.dp))
-                    SubtitlePreview(subtitle.cues)
-                }
-            }
+            LyricsSection(
+                draft = draft,
+                format = format,
+                embedLyrics = embedLyrics,
+                selectedChoice = lyricsChoice,
+                onChoiceChange = { lyricsChoice = it },
+                onRequestLyricsFile = { onRequestLyricsFile(draft.id) },
+            )
 
             Spacer(Modifier.height(15.dp))
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))
@@ -296,8 +265,13 @@ fun TrackEditorSheet(
                                 outputName = trimmedName,
                                 selected = selected,
                                 coverChoice = coverChoice,
-                                useSubtitles = useSubtitles && subtitle != null,
+                                lyricsChoice = when (lyricsChoice) {
+                                    LyricsChoice.CACHE -> if (draft.track.defaultSubtitle != null) LyricsChoice.CACHE else LyricsChoice.NONE
+                                    LyricsChoice.CUSTOM -> if (draft.customLyrics != null) LyricsChoice.CUSTOM else LyricsChoice.NONE
+                                    LyricsChoice.NONE -> LyricsChoice.NONE
+                                },
                                 customCoverPath = draft.customCoverPath,
+                                customLyrics = draft.customLyrics,
                             ),
                         )
                     },
@@ -311,6 +285,149 @@ fun TrackEditorSheet(
                 }
             }
             Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun LyricsSection(
+    draft: TrackDraft,
+    format: AudioFormat,
+    embedLyrics: Boolean,
+    selectedChoice: LyricsChoice,
+    onChoiceChange: (LyricsChoice) -> Unit,
+    onRequestLyricsFile: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val subtitle = draft.track.defaultSubtitle
+    val custom = draft.customLyrics
+    val activeCues = when (selectedChoice) {
+        LyricsChoice.CACHE -> subtitle?.cues
+        LyricsChoice.CUSTOM -> custom?.cues
+        LyricsChoice.NONE -> null
+    }
+
+    Text("歌词烧录", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+    Spacer(Modifier.height(2.dp))
+    Text(
+        if (format == AudioFormat.MP3) {
+            "缓存字幕或 LRC 文件都能烧录；MP3 写入逐句同步的 SYLT，并保留 LRC 文本歌词。"
+        } else {
+            "缓存字幕或 LRC 文件都能烧录；M4A 写入带时间戳的 LRC 文本歌词。"
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.onSurfaceVariant,
+    )
+    if (!embedLyrics) {
+        Spacer(Modifier.height(8.dp))
+        Surface(shape = RoundedCornerShape(16.dp), color = colors.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Subtitles, contentDescription = null, tint = colors.onSecondaryContainer, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    "导出设置里的「歌词烧录」已关闭，本次不会写入歌词。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSecondaryContainer,
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(9.dp))
+    if (subtitle != null) {
+        LyricChoiceRow(
+            selected = selectedChoice == LyricsChoice.CACHE,
+            title = "缓存字幕",
+            detail = "${subtitle.label} · ${subtitle.cues.size} 句",
+            onClick = { onChoiceChange(LyricsChoice.CACHE) },
+        )
+        Spacer(Modifier.height(6.dp))
+    }
+    if (custom != null) {
+        LyricChoiceRow(
+            selected = selectedChoice == LyricsChoice.CUSTOM,
+            title = "自定义 LRC",
+            detail = "${custom.fileName} · ${custom.cues.size} 句",
+            onClick = { onChoiceChange(LyricsChoice.CUSTOM) },
+        )
+        Spacer(Modifier.height(6.dp))
+    }
+    LyricChoiceRow(
+        selected = selectedChoice == LyricsChoice.NONE,
+        title = "不烧录歌词",
+        detail = "只导出音频与封面",
+        onClick = { onChoiceChange(LyricsChoice.NONE) },
+    )
+    Spacer(Modifier.height(4.dp))
+    TextButton(
+        onClick = onRequestLyricsFile,
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+    ) {
+        Icon(Icons.Rounded.Subtitles, contentDescription = null, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(if (custom == null) "选择 LRC 歌词文件" else "更换 LRC 歌词文件", style = MaterialTheme.typography.labelMedium)
+    }
+    if (activeCues != null) {
+        Spacer(Modifier.height(3.dp))
+        SubtitlePreview(activeCues)
+    }
+}
+
+@Composable
+private fun LyricChoiceRow(
+    selected: Boolean,
+    title: String,
+    detail: String,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = if (selected) colors.primaryContainer else colors.surfaceContainerLow,
+        border = BorderStroke(
+            if (selected) 1.5.dp else 1.dp,
+            if (selected) colors.primary else colors.outlineVariant.copy(alpha = 0.5f),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.Subtitles,
+                contentDescription = null,
+                tint = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                modifier = Modifier.size(19.dp),
+            )
+            Spacer(Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+                )
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (selected) colors.onPrimaryContainer.copy(alpha = 0.82f) else colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) colors.primary else colors.surfaceContainerLow)
+                    .border(1.5.dp, if (selected) colors.primary else colors.outline, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(13.dp))
+                }
+            }
         }
     }
 }
@@ -412,4 +529,3 @@ private fun formatCueTime(ms: Long): String {
     val totalSeconds = ms.coerceAtLeast(0L) / 1000L
     return String.format(Locale.ROOT, "%02d:%02d", totalSeconds / 60L, totalSeconds % 60L)
 }
-

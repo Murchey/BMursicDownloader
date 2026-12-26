@@ -7,7 +7,10 @@ import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.ReturnCode
 import com.bmursic.bmusicdownloader.core.ffmpeg.ExportSpec
 import com.bmursic.bmusicdownloader.core.ffmpeg.FfmpegCommandBuilder
+import com.bmursic.bmusicdownloader.core.lyrics.Id3SyltWriter
+import com.bmursic.bmusicdownloader.core.lyrics.SyltLine
 import com.bmursic.bmusicdownloader.core.model.AudioFormat
+import com.bmursic.bmusicdownloader.core.model.SubtitleCue
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -62,6 +65,9 @@ class FfmpegInstrumentedTest {
                 ),
             )
             FfmpegExporter().execute(arguments, durationMs = 2000L) { }
+            if (format == AudioFormat.MP3) {
+                Id3SyltWriter.inject(output, TEST_CUES, "zh-CN")
+            }
 
             assertTrue("${format.label} output missing", output.isFile)
             assertTrue("${format.label} output is too small", output.length() > 15_000L)
@@ -103,11 +109,23 @@ class FfmpegInstrumentedTest {
             assertEquals(if (format == AudioFormat.MP3) "mp3" else "aac", audioCodec)
             assertEquals("mjpeg", pictureCodec)
             assertEquals(1, attached)
+            if (format == AudioFormat.MP3) {
+                val sylt = Id3SyltWriter.read(output)
+                requireNotNull(sylt) { "MP3 没有写入 SYLT 帧" }
+                assertEquals("zho", sylt!!.language)
+                assertEquals(TEST_CUES.map { SyltLine(it.startMs, it.text) }, sylt.lines)
+            }
         }
     }
 
     private fun copyAsset(name: String, target: File) {
         testAssets.open(name).use { input -> target.outputStream().use { output -> input.copyTo(output) } }
     }
-}
 
+    private companion object {
+        val TEST_CUES = listOf(
+            SubtitleCue(500L, 1_000L, "第一句"),
+            SubtitleCue(1_200L, 1_900L, "第二句"),
+        )
+    }
+}

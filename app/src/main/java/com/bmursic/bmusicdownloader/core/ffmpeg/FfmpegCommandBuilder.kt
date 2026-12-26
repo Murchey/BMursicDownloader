@@ -17,6 +17,7 @@ data class ExportSpec(
 /**
  * 生成直接传给 FFmpeg 的参数数组（不含可执行文件名）。
  * 音频重编码、封面作为 attached_pic 写入容器、LRC 作为 lyrics 标签写入。
+ * MP3 使用 ID3v2.4，以便转码后追加逐句同步的 SYLT 歌词帧。
  */
 object FfmpegCommandBuilder {
     fun build(spec: ExportSpec): List<String> = buildList {
@@ -56,7 +57,7 @@ object FfmpegCommandBuilder {
             addAll(listOf("-metadata:s:v:0", "comment=Cover (front)"))
         }
         if (spec.format == AudioFormat.MP3) {
-            addAll(listOf("-id3v2_version", "3"))
+            addAll(listOf("-id3v2_version", "4"))
         }
         addAll(listOf("-f", if (spec.format == AudioFormat.MP3) "mp3" else "ipod", spec.outputPath))
     }
@@ -68,4 +69,3 @@ object FfmpegCommandBuilder {
         if (value.isNotBlank()) addAll(listOf("-metadata", "$key=$value"))
     }
 }
-

@@ -2,6 +2,7 @@ package com.bmursic.bmusicdownloader.data
 
 import android.net.Uri
 import com.bmursic.bmusicdownloader.core.model.CacheTrack
+import com.bmursic.bmusicdownloader.core.model.SubtitleCue
 
 class ImportException(message: String, cause: Throwable? = null) : Exception(message, cause)
 class ExportException(message: String, val detail: String? = null, cause: Throwable? = null) : Exception(message, cause)
@@ -14,6 +15,14 @@ data class ImportedSource(
 )
 
 enum class CoverChoice { CACHE, CUSTOM, NONE }
+
+enum class LyricsChoice { CACHE, CUSTOM, NONE }
+
+/** 用户导入的 LRC 歌词；实际写入时再按输出格式生成标签。 */
+data class LyricDocument(
+    val fileName: String,
+    val cues: List<SubtitleCue>,
+)
 
 sealed interface TrackExportState {
     data object Idle : TrackExportState
@@ -30,7 +39,8 @@ data class TrackDraft(
     val selected: Boolean = true,
     val coverChoice: CoverChoice = if (track.coverPath != null) CoverChoice.CACHE else CoverChoice.NONE,
     val customCoverPath: String? = null,
-    val useSubtitles: Boolean = track.subtitles.isNotEmpty(),
+    val lyricsChoice: LyricsChoice = if (track.subtitles.isNotEmpty()) LyricsChoice.CACHE else LyricsChoice.NONE,
+    val customLyrics: LyricDocument? = null,
     val exportState: TrackExportState = TrackExportState.Idle,
 ) {
     val id: String get() = track.id
@@ -43,5 +53,22 @@ data class TrackDraft(
             CoverChoice.NONE -> null
         }
     }
-}
 
+    /** 当前选择的逐句歌词；没有可用歌词或选择不烧录时为 null。 */
+    val lyricCues: List<SubtitleCue>?
+        get() = when (lyricsChoice) {
+            LyricsChoice.CACHE -> track.defaultSubtitle?.cues
+            LyricsChoice.CUSTOM -> customLyrics?.cues
+            LyricsChoice.NONE -> null
+        }?.takeIf { it.isNotEmpty() }
+
+    val lyricBadgeLabel: String?
+        get() = when (lyricsChoice) {
+            LyricsChoice.CACHE -> track.defaultSubtitle?.let { "${it.languageLabel} · ${it.cues.size} 句" }
+            LyricsChoice.CUSTOM -> customLyrics?.takeIf { it.cues.isNotEmpty() }?.let { "LRC · ${it.cues.size} 句" }
+            LyricsChoice.NONE -> null
+        }
+
+    val lyricLanguageCode: String
+        get() = if (lyricsChoice == LyricsChoice.CACHE) track.defaultSubtitle?.languageCode ?: "und" else "und"
+}

@@ -19,7 +19,7 @@ class FfmpegCommandBuilderTest {
         assertEquals("cover.jpg", args[secondInput + 1])
         assertTrue(args.containsAll(listOf("-c:a", "libmp3lame", "-b:a", "320k")))
         assertTrue(args.containsAll(listOf("-c:v", "copy", "-disposition:v:0", "attached_pic")))
-        assertTrue(args.containsAll(listOf("-id3v2_version", "3")))
+        assertTrue(args.containsAll(listOf("-id3v2_version", "4")))
         assertEquals("mp3", args[args.lastIndex - 1])
         assertTrue(args.contains("title=测试标题"))
         assertTrue(args.contains("artist=UP 主"))

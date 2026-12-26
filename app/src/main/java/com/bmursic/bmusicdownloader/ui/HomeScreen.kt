@@ -520,7 +520,6 @@ private fun TrackCard(
 ) {
     val colors = MaterialTheme.colorScheme
     val track = draft.track
-    val subtitle = track.defaultSubtitle
     Surface(
         onClick = onEdit,
         enabled = !exporting,
@@ -588,7 +587,8 @@ private fun TrackCard(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             val hasCover = embedCover && draft.coverChoice != CoverChoice.NONE &&
                                 (if (draft.coverChoice == CoverChoice.CUSTOM) draft.customCoverPath != null else track.coverPath != null)
-                            val hasLyrics = embedLyrics && draft.useSubtitles && subtitle != null
+                            val lyricLabel = draft.lyricBadgeLabel
+                            val hasLyrics = embedLyrics && lyricLabel != null
                             if (hasCover) {
                                 Icon(Icons.Rounded.Image, contentDescription = null, tint = colors.primary, modifier = Modifier.size(12.dp))
                                 Spacer(Modifier.width(3.dp))
@@ -604,7 +604,7 @@ private fun TrackCard(
                                 Icon(Icons.Rounded.Subtitles, contentDescription = null, tint = colors.secondary, modifier = Modifier.size(12.dp))
                                 Spacer(Modifier.width(3.dp))
                                 Text(
-                                    "${subtitle!!.languageLabel} · ${subtitle.cues.size} 句",
+                                    lyricLabel!!,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.onSurfaceVariant,
                                     maxLines = 1,
@@ -821,8 +821,12 @@ private fun ExportSettingsCard(
             )
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.42f), modifier = Modifier.padding(start = 4.dp, end = 4.dp))
             SettingToggleRow(
-                title = "内嵌字幕歌词",
-                description = "把缓存字幕转为带时间戳的 LRC 歌词",
+                title = "歌词烧录",
+                description = if (state.format == AudioFormat.MP3) {
+                    "写入 LRC 歌词，并烧录 SYLT 逐句歌词"
+                } else {
+                    "写入带时间戳的 LRC 歌词（©lyr）"
+                },
                 checked = state.embedLyrics,
                 enabled = !state.isExporting,
                 onCheckedChange = onEmbedLyricsChange,

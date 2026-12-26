@@ -2,12 +2,15 @@ package com.bmursic.bmusicdownloader.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bmursic.bmusicdownloader.core.ffmpeg.ExportSpec
 import com.bmursic.bmusicdownloader.core.ffmpeg.FfmpegCommandBuilder
+import com.bmursic.bmusicdownloader.core.lyrics.Id3SyltWriter
 import com.bmursic.bmusicdownloader.core.model.AudioFormat
 import com.bmursic.bmusicdownloader.core.text.LrcFormatter
+import com.bmursic.bmusicdownloader.core.text.LrcParser
 import com.bmursic.bmusicdownloader.core.text.OutputNaming
 import com.bmursic.bmusicdownloader.data.CacheImporter
 import com.bmursic.bmusicdownloader.data.CoverChoice
@@ -18,6 +21,8 @@ import com.bmursic.bmusicdownloader.data.ExportException
 import com.bmursic.bmusicdownloader.data.FfmpegExporter
 import com.bmursic.bmusicdownloader.data.ImportException
 import com.bmursic.bmusicdownloader.data.ImportedSource
+import com.bmursic.bmusicdownloader.data.LyricDocument
+import com.bmursic.bmusicdownloader.data.LyricsChoice
 import com.bmursic.bmusicdownloader.data.TrackDraft
 import com.bmursic.bmusicdownloader.data.TrackExportState
 import kotlinx.coroutines.CancellationException
@@ -31,6 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -249,6 +255,44 @@ class BMusicDownloaderViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
+    /** 读取用户选择的 .lrc 文件，解析为带毫秒时间戳的歌词，并切换该曲目为自定义 LRC。 */
+    fun importCustomLyrics(trackId: String, uri: Uri) {
+        if (_uiState.value.isExporting) return
+        viewModelScope.launch {
+            cleanupJob.join()
+            try {
+                val application = getApplication<Application>()
+                val document = withContext(Dispatchers.IO) {
+                    val fileName = queryDisplayName(application, uri) ?: "自定义歌词.lrc"
+                    val bytes = readUriBytes(application, uri, MAX_LYRIC_FILE_BYTES)
+                    val cues = LrcParser.parse(LrcParser.decode(bytes))
+                    if (cues.isEmpty()) {
+                        throw ImportException("没有在文件中找到带时间戳的歌词。请选择包含 [00:12.70] 这类时间标签的 .lrc 文件。")
+                    }
+                    LyricDocument(fileName = fileName, cues = cues)
+                }
+                _uiState.update { state ->
+                    if (state.tracks.none { it.id == trackId }) return@update state
+                    state.copy(
+                        tracks = state.tracks.replaceTrack(trackId) { draft ->
+                            draft.copy(
+                                customLyrics = document,
+                                lyricsChoice = LyricsChoice.CUSTOM,
+                                exportState = TrackExportState.Idle,
+                            )
+                        },
+                        exportRun = ExportRunState.Idle,
+                        notice = newNotice("已载入歌词：${document.cues.size} 句 · ${document.fileName}"),
+                    )
+                }
+            } catch (error: ImportException) {
+                _uiState.update { it.copy(notice = newNotice(error.message ?: "无法读取歌词文件")) }
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(notice = newNotice("无法读取歌词文件：${error.message ?: "未知错误"}")) }
+            }
+        }
+    }
+
     fun clearTracks() {
         if (_uiState.value.isExporting) return
         val oldCovers = _uiState.value.tracks.mapNotNull { it.customCoverPath }
@@ -326,9 +370,9 @@ class BMusicDownloaderViewModel(application: Application) : AndroidViewModel(app
                     }
                     val outputFile = File(runDirectory, "track_$index.${format.extension}")
                     try {
-                        val subtitle = draft.track.defaultSubtitle.takeIf { embedLyrics && draft.useSubtitles }
-                        val lyrics = subtitle?.let { cueTrack ->
-                            LrcFormatter.format(draft.outputName, draft.track.uploader, cueTrack)
+                        val lyricCues = draft.lyricCues?.takeIf { embedLyrics }
+                        val lyrics = lyricCues?.let { cues ->
+                            LrcFormatter.format(draft.outputName, draft.track.uploader, cues)
                         }
                         val arguments = FfmpegCommandBuilder.build(
                             ExportSpec(
@@ -358,6 +402,13 @@ class BMusicDownloaderViewModel(application: Application) : AndroidViewModel(app
                         ensureActive()
                         if (!outputFile.isFile || outputFile.length() <= 0L) {
                             throw ExportException("转码完成，但输出文件为空")
+                        }
+                        if (format == AudioFormat.MP3 && lyricCues != null) {
+                            // FFmpeg 负责音频、封面、USLT 与 M4A 的 ©lyr；SYLT 由这一步追加到 MP3。
+                            withContext(Dispatchers.IO) {
+                                Id3SyltWriter.inject(outputFile, lyricCues, draft.lyricLanguageCode)
+                            }
+                            ensureActive()
                         }
                         val savedName = destinationStore.publish(destination, outputFile, draft.outputName, format)
                         exported++
@@ -462,9 +513,38 @@ class BMusicDownloaderViewModel(application: Application) : AndroidViewModel(app
 
     private fun newNotice(text: String): UiNotice = UiNotice(id = noticeIds.incrementAndGet(), text = text)
 
+    private fun queryDisplayName(application: Application, uri: Uri): String? = runCatching {
+        application.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+        }
+    }.getOrNull()
+
+    @Throws(ImportException::class)
+    private fun readUriBytes(application: Application, uri: Uri, maxBytes: Int): ByteArray {
+        val input = application.contentResolver.openInputStream(uri)
+            ?: throw ImportException("无法打开所选歌词文件，请重新选择。")
+        return input.use { source ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = source.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) throw ImportException("歌词文件过大（上限 1.5 MB），请精简歌词后再试。")
+                output.write(buffer, 0, read)
+            }
+            output.toByteArray()
+        }
+    }
+
     private fun List<TrackDraft>.replaceTrack(id: String, transform: (TrackDraft) -> TrackDraft): List<TrackDraft> =
         map { draft -> if (draft.id == id) transform(draft) else draft }
 
     private fun List<TrackDraft>.resetExportStates(): List<TrackDraft> =
         map { it.copy(exportState = TrackExportState.Idle) }
+
+    private companion object {
+        const val MAX_LYRIC_FILE_BYTES = 1536 * 1024
+    }
 }
