@@ -1,2 +1,10 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Keep binary artifacts byte-for-byte on every platform.
+*.png binary
+*.jpg binary
+*.keystore binary
+*.jar binary
+*.apk binary
+*.so binary

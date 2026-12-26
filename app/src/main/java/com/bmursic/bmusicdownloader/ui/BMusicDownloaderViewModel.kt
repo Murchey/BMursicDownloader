@@ -1,0 +1,470 @@
+package com.bmursic.bmusicdownloader.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.bmursic.bmusicdownloader.core.ffmpeg.ExportSpec
+import com.bmursic.bmusicdownloader.core.ffmpeg.FfmpegCommandBuilder
+import com.bmursic.bmusicdownloader.core.model.AudioFormat
+import com.bmursic.bmusicdownloader.core.text.LrcFormatter
+import com.bmursic.bmusicdownloader.core.text.OutputNaming
+import com.bmursic.bmusicdownloader.data.CacheImporter
+import com.bmursic.bmusicdownloader.data.CoverChoice
+import com.bmursic.bmusicdownloader.data.CoverStore
+import com.bmursic.bmusicdownloader.data.Destination
+import com.bmursic.bmusicdownloader.data.DestinationStore
+import com.bmursic.bmusicdownloader.data.ExportException
+import com.bmursic.bmusicdownloader.data.FfmpegExporter
+import com.bmursic.bmusicdownloader.data.ImportException
+import com.bmursic.bmusicdownloader.data.ImportedSource
+import com.bmursic.bmusicdownloader.data.TrackDraft
+import com.bmursic.bmusicdownloader.data.TrackExportState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+
+sealed interface ImportUiState {
+    data object Idle : ImportUiState
+    data class Working(val label: String) : ImportUiState
+    data class Failure(val message: String) : ImportUiState
+}
+
+sealed interface ExportRunState {
+    data object Idle : ExportRunState
+    data class Running(
+        val total: Int,
+        val completed: Int,
+        val currentProgress: Float?,
+        val currentId: String?,
+    ) : ExportRunState
+
+    data class Finished(
+        val exported: Int,
+        val failed: Int,
+        val cancelled: Boolean,
+        val destinationName: String,
+        val savedNames: List<String>,
+    ) : ExportRunState
+}
+
+data class UiNotice(val id: Long, val text: String)
+
+data class BMusicDownloaderUiState(
+    val tracks: List<TrackDraft> = emptyList(),
+    val format: AudioFormat = AudioFormat.MP3,
+    val destination: Destination? = null,
+    val embedCover: Boolean = true,
+    val embedLyrics: Boolean = true,
+    val importState: ImportUiState = ImportUiState.Idle,
+    val exportRun: ExportRunState = ExportRunState.Idle,
+    val sourceNames: List<String> = emptyList(),
+    val notice: UiNotice? = null,
+) {
+    val selectedCount: Int get() = tracks.count { it.selected }
+    val isExporting: Boolean get() = exportRun is ExportRunState.Running
+    val isImporting: Boolean get() = importState is ImportUiState.Working
+    val canStartExport: Boolean get() = selectedCount > 0 && destination != null && !isExporting && !isImporting
+}
+
+class BMusicDownloaderViewModel(application: Application) : AndroidViewModel(application) {
+    private val importer = CacheImporter(application)
+    private val destinationStore = DestinationStore(application)
+    private val coverStore = CoverStore(application)
+    private val exporter = FfmpegExporter()
+    private val noticeIds = AtomicLong(0L)
+    private var exportJob: Job? = null
+
+    private val _uiState = MutableStateFlow(
+        BMusicDownloaderUiState(destination = destinationStore.restore()),
+    )
+    val uiState: StateFlow<BMusicDownloaderUiState> = _uiState.asStateFlow()
+
+    // 先等上次进程遗留的暂存清理结束，再允许导入或导入封面，避免清理和正在使用的文件相撞。
+    private val cleanupJob: Job = viewModelScope.launch(Dispatchers.IO) {
+        runCatching { importer.cleanupStaleSessions() }
+        runCatching { coverStore.cleanupAll() }
+    }
+
+    fun importDirectory(uri: Uri) = launchImport("正在复制并解析缓存目录…") {
+        importer.importDirectory(uri)
+    }
+
+    fun importZip(uri: Uri) = launchImport("正在解压并解析 ZIP 压缩包…") {
+        importer.importZip(uri)
+    }
+
+    private fun launchImport(label: String, block: suspend () -> ImportedSource) {
+        val state = _uiState.value
+        if (state.isExporting || state.isImporting) return
+        viewModelScope.launch {
+            cleanupJob.join()
+            _uiState.update { it.copy(importState = ImportUiState.Working(label)) }
+            try {
+                val source = block()
+                var added = 0
+                var duplicate = 0
+                _uiState.update { current ->
+                    val knownIds = current.tracks.mapTo(HashSet()) { it.id }
+                    val fresh = source.tracks.filter { it.id !in knownIds }.map { track ->
+                        TrackDraft(
+                            track = track,
+                            outputName = OutputNaming.initialBaseName(track.displayTitle),
+                        )
+                    }
+                    added = fresh.size
+                    duplicate = source.tracks.size - fresh.size
+                    val message = when {
+                        added > 0 && duplicate > 0 -> "已加入 $added 首，另有 $duplicate 首已在列表中"
+                        added > 0 -> "已识别 $added 首缓存音频"
+                        else -> "这 $duplicate 首缓存已经在列表中"
+                    }
+                    current.copy(
+                        tracks = current.tracks + fresh,
+                        sourceNames = if (fresh.isEmpty()) current.sourceNames else current.sourceNames + source.displayName,
+                        importState = ImportUiState.Idle,
+                        exportRun = if (fresh.isEmpty()) current.exportRun else ExportRunState.Idle,
+                        notice = newNotice(message),
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                _uiState.update { it.copy(importState = ImportUiState.Idle) }
+                throw cancelled
+            } catch (error: ImportException) {
+                _uiState.update {
+                    it.copy(importState = ImportUiState.Failure(error.message ?: "导入失败，请换一个缓存来源。"))
+                }
+            } catch (error: Throwable) {
+                _uiState.update {
+                    it.copy(importState = ImportUiState.Failure("导入失败：${error.message ?: "未知错误"}"))
+                }
+            }
+        }
+    }
+
+    fun dismissImportFailure() {
+        _uiState.update { state ->
+            if (state.importState is ImportUiState.Failure) state.copy(importState = ImportUiState.Idle) else state
+        }
+    }
+
+    fun chooseDestination(uri: Uri) {
+        if (_uiState.value.isExporting) return
+        viewModelScope.launch {
+            try {
+                val destination = withContext(Dispatchers.IO) { destinationStore.remember(uri) }
+                _uiState.update { state ->
+                    state.copy(
+                        destination = destination,
+                        tracks = state.tracks.map { it.copy(exportState = TrackExportState.Idle) },
+                        exportRun = ExportRunState.Idle,
+                    )
+                }
+            } catch (error: ImportException) {
+                _uiState.update { it.copy(notice = newNotice(error.message ?: "无法使用该保存目录")) }
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(notice = newNotice("无法使用该保存目录：${error.message ?: "未知错误"}")) }
+            }
+        }
+    }
+
+    fun setFormat(format: AudioFormat) {
+        val state = _uiState.value
+        if (state.isExporting || state.format == format) return
+        _uiState.update { it.copy(format = format, tracks = it.tracks.resetExportStates(), exportRun = ExportRunState.Idle) }
+    }
+
+    fun setEmbedCover(enabled: Boolean) {
+        val state = _uiState.value
+        if (state.isExporting || state.embedCover == enabled) return
+        _uiState.update { it.copy(embedCover = enabled, tracks = it.tracks.resetExportStates(), exportRun = ExportRunState.Idle) }
+    }
+
+    fun setEmbedLyrics(enabled: Boolean) {
+        val state = _uiState.value
+        if (state.isExporting || state.embedLyrics == enabled) return
+        _uiState.update { it.copy(embedLyrics = enabled, tracks = it.tracks.resetExportStates(), exportRun = ExportRunState.Idle) }
+    }
+
+    fun updateDraft(updated: TrackDraft) {
+        if (_uiState.value.isExporting) return
+        if (OutputNaming.validate(updated.outputName) != null) return
+        var oldCustomCover: String? = null
+        _uiState.update { state ->
+            val old = state.tracks.firstOrNull { it.id == updated.id } ?: return@update state
+            if (old.customCoverPath != updated.customCoverPath) oldCustomCover = old.customCoverPath
+            state.copy(
+                tracks = state.tracks.map { draft ->
+                    if (draft.id == updated.id) updated.copy(exportState = TrackExportState.Idle) else draft
+                },
+                exportRun = ExportRunState.Idle,
+            )
+        }
+        oldCustomCover?.let { coverStore.delete(it) }
+    }
+
+    fun importCustomCover(trackId: String, uri: Uri) {
+        if (_uiState.value.isExporting) return
+        viewModelScope.launch {
+            cleanupJob.join()
+            try {
+                val newPath = withContext(Dispatchers.IO) { coverStore.import(uri) }
+                var oldCustomCover: String? = null
+                _uiState.update { state ->
+                    val existing = state.tracks.firstOrNull { it.id == trackId } ?: return@update state
+                    if (existing.customCoverPath != null && existing.customCoverPath != newPath) {
+                        oldCustomCover = existing.customCoverPath
+                    }
+                    state.copy(
+                        tracks = state.tracks.map { draft ->
+                            if (draft.id == trackId) {
+                                draft.copy(
+                                    customCoverPath = newPath,
+                                    coverChoice = CoverChoice.CUSTOM,
+                                    exportState = TrackExportState.Idle,
+                                )
+                            } else draft
+                        },
+                        exportRun = ExportRunState.Idle,
+                        notice = newNotice("已更换自定义封面"),
+                    )
+                }
+                oldCustomCover?.let { coverStore.delete(it) }
+            } catch (error: ImportException) {
+                _uiState.update { it.copy(notice = newNotice(error.message ?: "无法读取这张图片")) }
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(notice = newNotice("无法读取这张图片：${error.message ?: "未知错误"}")) }
+            }
+        }
+    }
+
+    fun clearTracks() {
+        if (_uiState.value.isExporting) return
+        val oldCovers = _uiState.value.tracks.mapNotNull { it.customCoverPath }
+        _uiState.update {
+            BMusicDownloaderUiState(
+                format = it.format,
+                destination = it.destination,
+                embedCover = it.embedCover,
+                embedLyrics = it.embedLyrics,
+            )
+        }
+        oldCovers.forEach { coverStore.delete(it) }
+    }
+
+    fun startExport() {
+        val snapshot = _uiState.value
+        if (snapshot.isExporting) return
+        if (snapshot.isImporting) {
+            _uiState.update { it.copy(notice = newNotice("缓存还在导入，请稍候")) }
+            return
+        }
+        val destination = snapshot.destination
+        if (destination == null) {
+            _uiState.update { it.copy(notice = newNotice("请先选择保存目录")) }
+            return
+        }
+        val work = snapshot.tracks.filter { it.selected }
+        if (work.isEmpty()) {
+            _uiState.update { it.copy(notice = newNotice("请至少勾选一首要导出的音频")) }
+            return
+        }
+        val invalid = work.firstOrNull { OutputNaming.validate(it.outputName) != null }
+        if (invalid != null) {
+            _uiState.update { it.copy(notice = newNotice("请先修正「${invalid.outputName.ifBlank { "未命名" }}」的文件名")) }
+            return
+        }
+
+        val format = snapshot.format
+        val embedCover = snapshot.embedCover
+        val embedLyrics = snapshot.embedLyrics
+        _uiState.update { state ->
+            state.copy(
+                tracks = state.tracks.resetExportStates(),
+                exportRun = ExportRunState.Running(
+                    total = work.size,
+                    completed = 0,
+                    currentProgress = null,
+                    currentId = null,
+                ),
+            )
+        }
+
+        val runDirectory = File(getApplication<Application>().cacheDir, "export_runs/${UUID.randomUUID()}")
+        runDirectory.mkdirs()
+        exportJob = viewModelScope.launch {
+            var completed = 0
+            var exported = 0
+            var failed = 0
+            try {
+                for ((index, snapshotDraft) in work.withIndex()) {
+                    ensureActive()
+                    val draft = _uiState.value.tracks.firstOrNull { it.id == snapshotDraft.id } ?: continue
+                    _uiState.update { state ->
+                        state.copy(
+                            tracks = state.tracks.replaceTrack(draft.id) {
+                                it.copy(exportState = TrackExportState.Running(null))
+                            },
+                            exportRun = ExportRunState.Running(
+                                total = work.size,
+                                completed = completed,
+                                currentProgress = 0f,
+                                currentId = draft.id,
+                            ),
+                        )
+                    }
+                    val outputFile = File(runDirectory, "track_$index.${format.extension}")
+                    try {
+                        val subtitle = draft.track.defaultSubtitle.takeIf { embedLyrics && draft.useSubtitles }
+                        val lyrics = subtitle?.let { cueTrack ->
+                            LrcFormatter.format(draft.outputName, draft.track.uploader, cueTrack)
+                        }
+                        val arguments = FfmpegCommandBuilder.build(
+                            ExportSpec(
+                                audioPath = draft.track.audioPath,
+                                coverPath = draft.effectiveCoverPath(embedCover)?.takeIf { File(it).isFile },
+                                title = draft.outputName,
+                                artist = draft.track.uploader,
+                                videoId = draft.track.videoId,
+                                lyrics = lyrics,
+                                format = format,
+                                outputPath = outputFile.absolutePath,
+                            ),
+                        )
+                        exporter.execute(arguments, draft.track.durationMs) { progress ->
+                            _uiState.update { state ->
+                                state.copy(
+                                    tracks = state.tracks.replaceTrack(draft.id) {
+                                        it.copy(exportState = TrackExportState.Running(progress))
+                                    },
+                                    exportRun = (state.exportRun as? ExportRunState.Running)?.copy(
+                                        currentProgress = progress,
+                                        currentId = draft.id,
+                                    ) ?: state.exportRun,
+                                )
+                            }
+                        }
+                        ensureActive()
+                        if (!outputFile.isFile || outputFile.length() <= 0L) {
+                            throw ExportException("转码完成，但输出文件为空")
+                        }
+                        val savedName = destinationStore.publish(destination, outputFile, draft.outputName, format)
+                        exported++
+                        completed++
+                        _uiState.update { state ->
+                            state.copy(
+                                tracks = state.tracks.replaceTrack(draft.id) {
+                                    it.copy(exportState = TrackExportState.Done(savedName))
+                                },
+                                exportRun = (state.exportRun as? ExportRunState.Running)?.copy(
+                                    completed = completed,
+                                    currentProgress = null,
+                                    currentId = null,
+                                ) ?: state.exportRun,
+                            )
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        failed++
+                        completed++
+                        val message = when (error) {
+                            is ExportException -> error.message ?: "导出失败"
+                            else -> "导出失败：${error.message ?: error.javaClass.simpleName}"
+                        }
+                        val detail = (error as? ExportException)?.detail ?: error.message
+                        _uiState.update { state ->
+                            state.copy(
+                                tracks = state.tracks.replaceTrack(draft.id) {
+                                    it.copy(exportState = TrackExportState.Failed(message, detail))
+                                },
+                                exportRun = (state.exportRun as? ExportRunState.Running)?.copy(
+                                    completed = completed,
+                                    currentProgress = null,
+                                    currentId = null,
+                                ) ?: state.exportRun,
+                            )
+                        }
+                    } finally {
+                        runCatching { outputFile.delete() }
+                    }
+                }
+                _uiState.update { state ->
+                    val finishedMessage = when {
+                        failed == 0 -> "已导出 $exported 首到「${destination.name}」"
+                        exported == 0 -> "这次没有导出成功，点开曲目查看原因"
+                        else -> "已导出 $exported 首，$failed 首未成功"
+                    }
+                    state.copy(
+                        exportRun = ExportRunState.Finished(
+                            exported = exported,
+                            failed = failed,
+                            cancelled = false,
+                            destinationName = destination.name,
+                            savedNames = state.tracks.mapNotNull {
+                                (it.exportState as? TrackExportState.Done)?.savedName
+                            },
+                        ),
+                        notice = newNotice(finishedMessage),
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                withContext(NonCancellable) {
+                    _uiState.update { state ->
+                        state.copy(
+                            tracks = state.tracks.map { draft ->
+                                if (draft.exportState is TrackExportState.Running) {
+                                    draft.copy(exportState = TrackExportState.Idle)
+                                } else draft
+                            },
+                            exportRun = ExportRunState.Finished(
+                                exported = exported,
+                                failed = failed,
+                                cancelled = true,
+                                destinationName = destination.name,
+                                savedNames = state.tracks.mapNotNull {
+                                    (it.exportState as? TrackExportState.Done)?.savedName
+                                },
+                            ),
+                            notice = newNotice("已取消导出，已保存的 $exported 首仍保留"),
+                        )
+                    }
+                }
+                throw cancelled
+            } finally {
+                withContext(NonCancellable) {
+                    runCatching { runDirectory.deleteRecursively() }
+                }
+            }
+        }
+    }
+
+    fun cancelExport() {
+        if (_uiState.value.exportRun is ExportRunState.Running) exportJob?.cancel()
+    }
+
+    fun dismissNotice(id: Long) {
+        _uiState.update { state ->
+            if (state.notice?.id == id) state.copy(notice = null) else state
+        }
+    }
+
+    private fun newNotice(text: String): UiNotice = UiNotice(id = noticeIds.incrementAndGet(), text = text)
+
+    private fun List<TrackDraft>.replaceTrack(id: String, transform: (TrackDraft) -> TrackDraft): List<TrackDraft> =
+        map { draft -> if (draft.id == id) transform(draft) else draft }
+
+    private fun List<TrackDraft>.resetExportStates(): List<TrackDraft> =
+        map { it.copy(exportState = TrackExportState.Idle) }
+}

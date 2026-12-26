@@ -1,0 +1,40 @@
+package com.bmursic.bmusicdownloader.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// 品牌色：松石绿像安静的唱片封套，杏桃色像一小束暖光。
+val Pine = Color(0xFF1D604A)
+val PineDeep = Color(0xFF0A3A2C)
+val MintMist = Color(0xFFC5ECD7)
+val MintLight = Color(0xFFE4F5EB)
+val Tangerine = Color(0xFFA84E19)
+val Apricot = Color(0xFFFFDBC4)
+val ApricotDeep = Color(0xFF4F260D)
+val Butter = Color(0xFFFFD78C)
+val Lagoon = Color(0xFF2F6878)
+val LagoonMist = Color(0xFFC3E8F1)
+val Cream = Color(0xFFFBF8F2)
+val Ink = Color(0xFF18221D)
+val MutedInk = Color(0xFF4D564F)
+val Sand = Color(0xFFECE4D8)
+val SandLight = Color(0xFFF4EFE6)
+val SandHigh = Color(0xFFEEE8DD)
+val OutlineWarm = Color(0xFF7E776D)
+val OutlineSoft = Color(0xFFD7CEC0)
+val ErrorRed = Color(0xFFB3261E)
+val ErrorMist = Color(0xFFFFDAD6)
+
+val DarkBackground = Color(0xFF101712)
+val DarkSurface = Color(0xFF18201B)
+val DarkSurfaceHigh = Color(0xFF242E27)
+val DarkSurfaceHighest = Color(0xFF2F3A32)
+val DarkText = Color(0xFFE7EFE8)
+val DarkMuted = Color(0xFFBFC9C0)
+val DarkPine = Color(0xFF85D5B1)
+val DarkOnPine = Color(0xFF003828)
+val DarkMint = Color(0xFF1B513E)
+val DarkApricot = Color(0xFFFFB88A)
+val DarkApricotContainer = Color(0xFF643B23)
+val DarkLagoon = Color(0xFF9BD1DD)
+val DarkLagoonContainer = Color(0xFF164C59)
+

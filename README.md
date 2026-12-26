@@ -1,2 +1,178 @@
-# BMursicDownloader
+# BMusicDownloader
+
+把已经下载到本机的 B 站缓存解析成可随时收听的音频：**MP3 320 kbps** 或 **M4A（AAC 256 kbps）**，并把缓存自带的封面、字幕歌词写入音频文件本身。
+
+Android 原生应用，Kotlin + Jetpack Compose + Material 3；页面采用有机曲线、圆角卡片与波浪进度条。不会修改 B 站客户端，没有网络权限，全部在本机处理。
+
+## 界面
+
+| 首页 | 曲目与导出设置 | 曲目编辑 |
+| --- | --- | --- |
+| ![首页](docs/screenshots/home.png) | ![曲目与导出设置](docs/screenshots/tracks.png) | ![曲目编辑](docs/screenshots/editor.png) |
+
+![导出完成](docs/screenshots/exported.png)
+
+## 功能
+
+- **两种来源**：通过系统文件选择器选择一个缓存目录，或一个 `.zip` 压缩包；压缩包内可以有多首缓存。
+- **批量解析**：识别新版 B 站缓存的 `entry.json`、`audio.m4s`、缓存封面与 `subtitles/*.subtitle`。视频分片与弹幕不会复制或解析。
+- **批量导出**：逐首转码，显示单曲进度与整批进度；可以中途取消，已完成并保存的文件会保留。
+- **单曲改名**：点按任意曲目，单独修改导出文件名；文件名同时写入音频的 `title` 标签。
+- **封面**：可选择缓存自带的视频封面、一张自定义图片（JPG/PNG/WebP，自动缩为最长边不超过 1600 像素的 JPEG），或不用封面。
+- **字幕歌词**：缓存有字幕时，将字幕转成带 `[mm:ss.xx]` 时间戳的 LRC 文本，并写入音频的 `lyrics` 标签。
+- **格式与目录**：MP3 或 M4A 可选；保存目录、格式等设置清楚可见；重名时自动改成 `name (2).mp3`，不会覆盖已有文件。
+- **清晰反馈**：每首显示待导出、转码进度、已保存的实际文件名或失败原因；FFmpeg 日志尾部可在失败详情中查看。
+- **离线与隐私**：没有 `INTERNET` 权限，没有账号、统计或广告 SDK；缓存原文件不会被修改。
+
+## 关于“把字幕烧录进音频”
+
+MP3 / M4A 是音频容器，没有可以显示视频子画面的画面轨。因此本项目把字幕**写进音频文件的歌词标签**，而不是生成视频或另存一个 `.lrc` 旁车文件：
+
+- 读取缓存中的 Bilibili 字幕 JSON（`body[].from / to / content`），清理文字并排序。
+- 生成带时间戳的 LRC，例如 `[00:12.70]♪ 月光芒永不迷途 ♪`。
+- 在 MP3 中写入 ID3v2.3 的 `lyrics`（USLT）标签；在 M4A 中写入 `©lyr` 标签。支持读取歌词标签的本地播放器会显示歌词。
+- 当前写入的是带时间戳的 LRC 文本，并非逐句高亮的 SYLT 帧；也不会把字幕合成到视频画面里。
+
+封面会作为音频附带的图片写入容器：MP3 为 ID3v2.3 APIC（`attached_pic`），M4A 为封面图流。默认同时保留标题、UP 主、专辑（`BMusicDownloader`）和来源视频编号。
+
+## 使用方法
+
+1. 在 B 站客户端正常缓存需要的视频（本应用不登录、不下载、不接触客户端）。
+2. 把缓存所在目录或其 ZIP 放到系统文件选择器可访问的位置，例如「下载」或「音乐」。Android 11 及以上会限制访问 `Android/data`；若不能直接选择，请先把自己的缓存目录复制或压缩到可访问位置，再在应用里选择。
+3. 点「选择文件夹」或「选择 ZIP」。应用只把解析需要的小文件复制到私有暂存区，并显示识别出的曲目。
+4. 点按曲目可修改文件名、封面和是否导出这一首；勾选框可临时排除某首。
+5. 在「导出设置」中选择 MP3 / M4A、保存目录，以及是否内嵌封面、是否内嵌字幕歌词，然后点底部「开始导出」。
+6. 首次选择保存目录时，按系统提示允许访问该目录；应用会记住该目录的持久授权。
+
+### 输入与输出规则
+
+- **新版缓存**：目录或 ZIP 中任意层级包含 `entry.json` 的缓存条目，需要至少有可读取的 `audio.m4s`（或 `audio.blv` / `audio.flv` / `audio.aac` 等音频文件）。优先读取 `<type_tag>/audio.m4s`。
+- **保底识别**：如果整个选择中没有发现任何 `entry.json`，包含 `audio.*` 的文件夹会作为普通音频导出，标题取文件夹名，UP 主未知；没有缓存元数据时不会猜测 UP 主或字幕。
+- **多份字幕**：同一首缓存有多份 `.subtitle` 时，选择顺序为：人工字幕优先于 AI 字幕、中文优先于其他语言、再按文件名。当前界面每首只使用这一份默认字幕。
+- **压缩包**：支持 `.zip`（UTF-8 或由 Windows 生成的 `\` 分隔路径），不处理嵌套压缩包、RAR 或 7z。压缩包上限 2 GB，解压后复制内容上限 4 GB，并有文件数与目录深度限制以防异常压缩包。
+- **格式**：MP3 使用 `libmp3lame` 320 kbps；M4A 使用 FFmpeg 内置 AAC 编码器，目标 256 kbps，启用 `+faststart`。两者都是有损重编码，不是无损复制。
+- **封面**：优先使用用户选择的自定义图片；否则使用缓存文件夹里的 `cover.jpg`、`cover.jpeg` 或 `cover.png`。没有可用封面时只导出音频；关闭导出设置里的「内嵌封面」也不会写封面。
+- **最终文件**：先写入应用 cache 里的临时文件，转码完成后再复制到用户选的目录。目标目录已有同名（不区分大小写）时自动追加序号；如果复制失败会删除不完整的目标文件。
+- **暂存**：导入的副本和自定义封面位于应用私有目录；下次冷启动会清理未使用的暂存内容。系统「清除数据」会一并移除它们。
+
+### 验证过的范围
+
+- 已在 `PRIVATE_TEST_DATA` 中的两份 B 站真实缓存（各约 3.5 MB 音频，带 2560×1440 封面，其中一份有 35 句 AI 字幕）上完成电脑 FFmpeg 集成测试。仓库不会提交这个目录。
+- 已在 **Redmi Note 11 5G（Android 13、arm64-v8a）** 上通过 ADB 验证：ZIP 导入两首、单独改名、选择保存目录、批量导出 MP3、[保存目录] 内生成两首音频；电脑 `ffprobe` 核对 320 kbps 音频、2560×1440 封面、35 句 LRC 歌词和 ID3 标签均正确。
+- 同一设备上通过原生 FFmpegKit 插桩测试验证 MP3 与 M4A 两种输出、AAC 编码、封面图流和歌词标签。
+- 其他机型、Android 8–12 与旧版 `.blv` 缓存尚未逐项实机验证；`.blv/.flv` 回退属于兼容性尝试。
+
+## 构建
+
+要求：JDK 17 或更新（CI 用 JDK 21）、Android SDK Platform 35、Android Build-Tools 35；可访问 Google Maven / Maven Central 下载依赖。Gradle wrapper 会使用 Gradle 8.9。
+
+```powershell
+# 在 Windows 上生成签名 release APK，并复制到 dist\
+.\build_release_apk.bat
+# 或者直接使用 Gradle
+.\gradlew.bat :app:assembleRelease
+# 调试包
+.\gradlew.bat :app:assembleDebug
+```
+
+Linux / macOS：`chmod +x gradlew && ./gradlew :app:assembleRelease`。
+
+`build_release_apk.bat` 会执行 `:app:assembleRelease`，把 `app/build/outputs/apk/release/app-release.apk` 复制为 `dist/BMusicDownloader-release.apk`，并输出大小与 SHA-256。需要配置 `ANDROID_HOME` 或 `local.properties`；仓库不会提交本机的 SDK 路径。
+
+### 测试
+
+```powershell
+# JVM 单元测试 + 用电脑 ffmpeg 的真实转码集成测试
+.\gradlew.bat :app:testDebugUnitTest
+# 可选：让真实私有缓存测试运行（仅本机读取，不会打包）
+$env:BMURSIC_FIXTURE_ROOT = (Resolve-Path .\PRIVATE_TEST_DATA).Path
+.\gradlew.bat :app:testDebugUnitTest
+# Android lint
+.\gradlew.bat :app:lintDebug
+```
+
+当前 8 个测试类共 22 项 JVM 测试；在没有设置 `BMURSIC_FIXTURE_ROOT` 的环境里，私有夹具测试会被跳过；系统没有 `ffmpeg`/`ffprobe` 时真实转码测试也会被跳过。
+
+设备端原生插桩测试（本机 MIUI 的 Gradle 自动安装可能报 `INSTALL_FAILED_USER_RESTRICTED`，可以改为手动安装后运行）：
+
+```powershell
+.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w -r -e class com.bmursic.bmusicdownloader.data.FfmpegInstrumentedTest com.bmursic.bmusicdownloader.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### 自动点击真机安装确认
+
+在 MIUI / HyperOS 等手机上，`adb install` 会弹出“继续安装”等确认框。`tools/adb_install_auto.py` 会一边执行安装，一边通过 `uiautomator` 查找系统安装器窗口并自动点击“继续安装 / 安装 / 允许”等确认，不需要在手机上手动点；它不会点击“取消”，也不会修改系统设置。
+
+```powershell
+python tools/adb_install_auto.py dist/BMusicDownloader-release.apk --serial YOUR_SERIAL
+python tools/adb_install_auto.py app/build/outputs/apk/debug/app-debug.apk --serial YOUR_SERIAL
+python tools/adb_install_auto.py app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk --serial YOUR_SERIAL --test
+```
+
+脚本依赖 Python 3（仅标准库）与 adb；设备序列号来自 `adb devices`。本轮真机验收通过该脚本安装最终 release 与插桩 APK，然后在同一台 Redmi Note 11 5G 上完成导入、改名、保存目录、两次导出和 `ffprobe` 核对。
+
+## 持续集成
+
+`.github/workflows/android.yml` 在 push、pull request 和手动触发时：
+
+1. 用 JDK 21 运行 `:app:testDebugUnitTest`（安装 Ubuntu 的 FFmpeg 后执行真实转码集成测试）；
+2. 运行 `:app:lintDebug`；
+3. 用仓库内公开签名构建 `:app:assembleRelease`；
+4. 用 `apksigner` 校验 v2 签名并打印 SHA-256；
+5. 上传 `BMusicDownloader-release` artifact（保留 14 天）。
+
+CI 不需要密钥库 Secret，因为 release 使用的是公开的个人签名。Actions 产物来自该提交的构建；不要把它当作某个官方发布渠道。
+
+## 公开签名与下载来源
+
+仓库有意公开了 `signing/bmursic-public.keystore`（alias `bmursic`，store/key 口令均为 `bmursic-public`），让任何人在自己电脑上重新执行 `build_release_apk.bat` 后，生成的同包名 APK 可以与已有安装包覆盖安装。
+
+> **请先确认 APK 的下载来源，再决定是否安装。** 这把签名是公开的，任何人都能拿到相同证书并给任意 APK 签名；签名一致并不等于来源可信、内容未被修改或官方发布。README 不提供官方下载地址，也不把签名校验当作真实性验证。请只从你信任的代码托管页面、Actions 运行记录或自己在本机构建的结果获取安装包。
+
+公开证书的 SHA-256（仅用于辨认是否为同一把公开证书，不是信任依据）：
+
+```
+15:64:88:9E:A1:74:6F:B8:97:72:8C:D5:20:49:79:4A:AC:36:98:9B:BD:81:06:8A:85:AF:75:D3:16:D4:13:BD
+```
+
+## 项目结构
+
+```
+app/src/main/java/com/bmursic/bmusicdownloader/
+  core/scan/       B站缓存、字幕与文件筛选的纯 Kotlin 解析
+  core/text/       LRC 时间戳与文件名规则
+  core/ffmpeg/     输出参数构建（封面、LRC、标签、编码器）
+  data/            SAF 目录/ZIP 导入、封面暂存、目标目录发布、FFmpegKit 封装
+  ui/              Compose Material 3 首页、曲目编辑、主题与波浪曲线组件
+  MainActivity.kt / BMusicDownloaderApplication.kt
+app/src/test/      JVM 单元测试、电脑 FFmpeg 集成测试、真实缓存测试
+app/src/androidTest/ 原生 FFmpegKit 插桩测试
+signing/           公开签名（有意提交）
+.github/workflows/ GitHub Actions CI
+build_release_apk.bat  Windows 一键签名 release 打包
+tools/adb_install_auto.py 真机安装时自动点击系统安装确认
+THIRD_PARTY_NOTICES.md / LICENSE
+docs/screenshots/  界面截图
+```
+
+## 许可与第三方组件
+
+应用代码按根目录 [LICENSE](LICENSE) 的 **GPL-3.0** 发布。音频转码使用 Maven Central 的 `dev.ffmpegkit-maintained:ffmpeg-kit-audio:8.1.9`（FFmpegKit 的社区维护分支，LGPL-3.0 音频构建）；该 AAR 随包附带 FFmpeg 及各音频组件的许可原文。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+电脑上的 `ffmpeg` / `ffprobe` 只由测试或人工验证时调用，不复制进仓库或 APK。
+
+## 已知限制
+
+- 应用只面向 Android 8.0 及以上（minSdk 26）；APK 只包含 FFmpegKit 支持的 `arm64-v8a` 与 `x86_64`，不包含 32 位 FFmpeg。
+- 字幕以内嵌歌词形式保留，不会生成逐句高亮 SYLT，也不会烧进视频；“多语言字幕选择”当前未实现，按上面的默认顺序取一份。
+- 不能绕过 Android 的分区存储直接选择 `Android/data`；请把缓存目录或 ZIP 放到可访问位置。
+- 仅支持 ZIP 与 B 站当前 `entry.json + audio.m4s` 缓存结构；旧式缓存只做音频文件回退，旧式分片含义与更多变体需要额外验证。
+- 暂存草稿只保存在当前应用进程内；进程被系统杀死后会清空列表（已导出的文件不受影响）。保存目录授权会持久化。
+
+## 隐私
+
+应用没有声明 `INTERNET` 权限，没有登录、遥测、广告或远程配置。选择来源后，只把缓存内的元数据、音频、封面和字幕复制到应用私有目录；导出的音频只会写入用户明确选择的目标目录。
 
