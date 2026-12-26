@@ -557,7 +557,7 @@ private fun TrackCard(
                 Spacer(Modifier.width(7.dp))
                 Row(modifier = Modifier.weight(1f).alpha(if (draft.selected) 1f else 0.55f)) {
                     TrackArtwork(
-                        path = draft.customCoverPath.takeIf { draft.coverChoice == CoverChoice.CUSTOM } ?: track.coverPath,
+                        path = draft.effectiveCoverPath(embedCover = true) ?: track.coverPath,
                         modifier = Modifier.size(64.dp),
                         targetPx = 192,
                     )
@@ -586,14 +586,18 @@ private fun TrackCard(
                         Spacer(Modifier.height(6.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             val hasCover = embedCover && draft.coverChoice != CoverChoice.NONE &&
-                                (if (draft.coverChoice == CoverChoice.CUSTOM) draft.customCoverPath != null else track.coverPath != null)
+                                draft.effectiveCoverPath(embedCover = true) != null
                             val lyricLabel = draft.lyricBadgeLabel
                             val hasLyrics = embedLyrics && lyricLabel != null
                             if (hasCover) {
                                 Icon(Icons.Rounded.Image, contentDescription = null, tint = colors.primary, modifier = Modifier.size(12.dp))
                                 Spacer(Modifier.width(3.dp))
                                 Text(
-                                    if (draft.coverChoice == CoverChoice.CUSTOM) "自定义封面" else "缓存封面",
+                                    when {
+                                        draft.coverChoice == CoverChoice.CUSTOM -> "自定义封面"
+                                        draft.coverChoice == CoverChoice.CACHE && draft.cacheCoverCropPath != null -> "裁剪封面"
+                                        else -> "缓存封面"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.onSurfaceVariant,
                                     maxLines = 1,

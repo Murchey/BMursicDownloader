@@ -38,8 +38,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.bmursic.bmusicdownloader.data.CoverChoice
 
 private data class ErrorDialogData(val message: String, val detail: String?)
+private data class CropRequest(
+    val trackId: String,
+    val source: CoverChoice,
+    val sourcePath: String,
+    val sourceLabel: String,
+)
 
 @Composable
 fun BMusicDownloaderApp(viewModel: BMusicDownloaderViewModel = viewModel()) {
@@ -50,6 +57,7 @@ fun BMusicDownloaderApp(viewModel: BMusicDownloaderViewModel = viewModel()) {
     var pendingLyricsTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
     var errorDialog by remember { mutableStateOf<ErrorDialogData?>(null) }
+    var cropRequest by remember { mutableStateOf<CropRequest?>(null) }
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) viewModel.importDirectory(uri)
@@ -142,6 +150,27 @@ fun BMusicDownloaderApp(viewModel: BMusicDownloaderViewModel = viewModel()) {
                 // OEM 文件管理器对 .lrc 的 MIME 识别不一致（例如 MIUI 报 application/lrc）。
                 // 这里不做 MIME 过滤，选中后再严格校验 LRC 时间戳。
                 lyricsPicker.launch(arrayOf("*/*"))
+            },
+            onRequestCoverCrop = { trackId, source, sourcePath ->
+                cropRequest = CropRequest(
+                    trackId = trackId,
+                    source = source,
+                    sourcePath = sourcePath,
+                    sourceLabel = if (source == CoverChoice.CACHE) "缓存封面" else "自定义封面",
+                )
+            },
+            onResetCacheCoverCrop = viewModel::resetCacheCoverCrop,
+        )
+    }
+
+    cropRequest?.let { request ->
+        CoverCropDialog(
+            sourcePath = request.sourcePath,
+            sourceLabel = request.sourceLabel,
+            onDismiss = { cropRequest = null },
+            onConfirm = { crop ->
+                cropRequest = null
+                viewModel.cropCover(request.trackId, request.source, crop)
             },
         )
     }

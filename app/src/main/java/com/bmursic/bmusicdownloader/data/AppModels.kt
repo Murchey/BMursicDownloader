@@ -18,6 +18,8 @@ enum class CoverChoice { CACHE, CUSTOM, NONE }
 
 enum class LyricsChoice { CACHE, CUSTOM, NONE }
 
+const val DEFAULT_ALBUM = "BMusicDownloader"
+
 /** 用户导入的 LRC 歌词；实际写入时再按输出格式生成标签。 */
 data class LyricDocument(
     val fileName: String,
@@ -39,8 +41,13 @@ data class TrackDraft(
     val selected: Boolean = true,
     val coverChoice: CoverChoice = if (track.coverPath != null) CoverChoice.CACHE else CoverChoice.NONE,
     val customCoverPath: String? = null,
+    val cacheCoverCropPath: String? = null,
     val lyricsChoice: LyricsChoice = if (track.subtitles.isNotEmpty()) LyricsChoice.CACHE else LyricsChoice.NONE,
     val customLyrics: LyricDocument? = null,
+    /** 高级标签覆盖值；null 表示跟随默认值。空字符串表示显式清空该标签。 */
+    val metadataTitleOverride: String? = null,
+    val metadataArtistOverride: String? = null,
+    val metadataAlbumOverride: String? = null,
     val exportState: TrackExportState = TrackExportState.Idle,
 ) {
     val id: String get() = track.id
@@ -48,7 +55,7 @@ data class TrackDraft(
     fun effectiveCoverPath(embedCover: Boolean): String? {
         if (!embedCover) return null
         return when (coverChoice) {
-            CoverChoice.CACHE -> track.coverPath
+            CoverChoice.CACHE -> cacheCoverCropPath ?: track.coverPath
             CoverChoice.CUSTOM -> customCoverPath
             CoverChoice.NONE -> null
         }
@@ -71,4 +78,16 @@ data class TrackDraft(
 
     val lyricLanguageCode: String
         get() = if (lyricsChoice == LyricsChoice.CACHE) track.defaultSubtitle?.languageCode ?: "und" else "und"
+
+    /** 写入音频标签的歌曲标题，默认跟随导出文件名。 */
+    val effectiveMetadataTitle: String
+        get() = metadataTitleOverride?.trim()?.takeIf { it.isNotEmpty() } ?: outputName
+
+    /** 写入 artist 标签的艺术家；空字符串表示明确不写入。 */
+    val effectiveMetadataArtist: String
+        get() = (metadataArtistOverride ?: track.uploader).trim()
+
+    /** 写入 album 标签的专辑名；空字符串表示明确不写入。 */
+    val effectiveMetadataAlbum: String
+        get() = (metadataAlbumOverride ?: DEFAULT_ALBUM).trim()
 }

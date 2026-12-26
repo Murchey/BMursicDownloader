@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bmursic.bmusicdownloader.core.ffmpeg.ExportSpec
 import com.bmursic.bmusicdownloader.core.ffmpeg.FfmpegCommandBuilder
+import com.bmursic.bmusicdownloader.core.image.NormalizedCropRect
 import com.bmursic.bmusicdownloader.core.lyrics.Id3SyltWriter
 import com.bmursic.bmusicdownloader.core.model.AudioFormat
 import com.bmursic.bmusicdownloader.core.text.LrcFormatter
@@ -206,10 +207,11 @@ class BMusicDownloaderViewModel(application: Application) : AndroidViewModel(app
     fun updateDraft(updated: TrackDraft) {
         if (_uiState.value.isExporting) return
         if (OutputNaming.validate(updated.outputName) != null) return
-        var oldCustomCover: String? = null
+        val oldFiles = mutableListOf<String>()
         _uiState.update { state ->
             val old = state.tracks.firstOrNull { it.id == updated.id } ?: return@update state
-            if (old.customCoverPath != updated.customCoverPath) oldCustomCover = old.customCoverPath
+            if (old.customCoverPath != updated.customCoverPath) old.customCoverPath?.let(oldFiles::add)
+            if (old.cacheCoverCropPath != updated.cacheCoverCropPath) old.cacheCoverCropPath?.let(oldFiles::add)
             state.copy(
                 tracks = state.tracks.map { draft ->
                     if (draft.id == updated.id) updated.copy(exportState = TrackExportState.Idle) else draft
@@ -217,7 +219,7 @@ class BMusicDownloaderViewModel(application: Application) : AndroidViewModel(app
                 exportRun = ExportRunState.Idle,
             )
         }
-        oldCustomCover?.let { coverStore.delete(it) }
+        oldFiles.forEach { coverStore.delete(it) }
     }
 
     fun importCustomCover(trackId: String, uri: Uri) {
@@ -253,6 +255,66 @@ class BMusicDownloaderViewModel(application: Application) : AndroidViewModel(app
                 _uiState.update { it.copy(notice = newNotice("无法读取这张图片：${error.message ?: "未知错误"}")) }
             }
         }
+    }
+
+    /** 对缓存原图或当前自定义封面按视口裁剪；结果保存在应用私有封面目录，并在导出时使用。 */
+    fun cropCover(trackId: String, source: CoverChoice, crop: NormalizedCropRect) {
+        if (_uiState.value.isExporting) return
+        if (source == CoverChoice.NONE) return
+        viewModelScope.launch {
+            cleanupJob.join()
+            try {
+                val newPath = withContext(Dispatchers.IO) {
+                    val draft = _uiState.value.tracks.firstOrNull { it.id == trackId }
+                        ?: throw ImportException("曲目已不在列表中。")
+                    val sourcePath = when (source) {
+                        CoverChoice.CACHE -> draft.track.coverPath
+                        CoverChoice.CUSTOM -> draft.customCoverPath
+                        CoverChoice.NONE -> null
+                    } ?: throw ImportException("当前没有可裁剪的封面。")
+                    coverStore.cropCover(sourcePath, crop)
+                }
+                var oldPath: String? = null
+                _uiState.update { state ->
+                    val existing = state.tracks.firstOrNull { it.id == trackId } ?: return@update state
+                    if (source == CoverChoice.CACHE) {
+                        if (existing.cacheCoverCropPath != null && existing.cacheCoverCropPath != newPath) oldPath = existing.cacheCoverCropPath
+                    } else if (existing.customCoverPath != null && existing.customCoverPath != newPath) {
+                        oldPath = existing.customCoverPath
+                    }
+                    state.copy(
+                        tracks = state.tracks.replaceTrack(trackId) { draft ->
+                            if (source == CoverChoice.CACHE) {
+                                draft.copy(cacheCoverCropPath = newPath, coverChoice = CoverChoice.CACHE, exportState = TrackExportState.Idle)
+                            } else {
+                                draft.copy(customCoverPath = newPath, coverChoice = CoverChoice.CUSTOM, exportState = TrackExportState.Idle)
+                            }
+                        },
+                        exportRun = ExportRunState.Idle,
+                        notice = newNotice(if (source == CoverChoice.CACHE) "已裁剪缓存封面" else "已裁剪自定义封面"),
+                    )
+                }
+                oldPath?.let { coverStore.delete(it) }
+            } catch (error: ImportException) {
+                _uiState.update { it.copy(notice = newNotice(error.message ?: "裁剪封面失败")) }
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(notice = newNotice("裁剪封面失败：${error.message ?: "未知错误"}")) }
+            }
+        }
+    }
+
+    fun resetCacheCoverCrop(trackId: String) {
+        if (_uiState.value.isExporting) return
+        var oldPath: String? = null
+        _uiState.update { state ->
+            val existing = state.tracks.firstOrNull { it.id == trackId } ?: return@update state
+            oldPath = existing.cacheCoverCropPath
+            state.copy(
+                tracks = state.tracks.replaceTrack(trackId) { it.copy(cacheCoverCropPath = null, exportState = TrackExportState.Idle) },
+                exportRun = ExportRunState.Idle,
+            )
+        }
+        oldPath?.let { coverStore.delete(it) }
     }
 
     /** 读取用户选择的 .lrc 文件，解析为带毫秒时间戳的歌词，并切换该曲目为自定义 LRC。 */
@@ -295,7 +357,7 @@ class BMusicDownloaderViewModel(application: Application) : AndroidViewModel(app
 
     fun clearTracks() {
         if (_uiState.value.isExporting) return
-        val oldCovers = _uiState.value.tracks.mapNotNull { it.customCoverPath }
+        val oldCovers = _uiState.value.tracks.flatMap { listOfNotNull(it.customCoverPath, it.cacheCoverCropPath) }.distinct()
         _uiState.update {
             BMusicDownloaderUiState(
                 format = it.format,
@@ -371,15 +433,18 @@ class BMusicDownloaderViewModel(application: Application) : AndroidViewModel(app
                     val outputFile = File(runDirectory, "track_$index.${format.extension}")
                     try {
                         val lyricCues = draft.lyricCues?.takeIf { embedLyrics }
+                        val metadataTitle = draft.effectiveMetadataTitle
+                        val metadataArtist = draft.effectiveMetadataArtist
                         val lyrics = lyricCues?.let { cues ->
-                            LrcFormatter.format(draft.outputName, draft.track.uploader, cues)
+                            LrcFormatter.format(metadataTitle, metadataArtist, cues)
                         }
                         val arguments = FfmpegCommandBuilder.build(
                             ExportSpec(
                                 audioPath = draft.track.audioPath,
                                 coverPath = draft.effectiveCoverPath(embedCover)?.takeIf { File(it).isFile },
-                                title = draft.outputName,
-                                artist = draft.track.uploader,
+                                title = metadataTitle,
+                                artist = metadataArtist,
+                                album = draft.effectiveMetadataAlbum,
                                 videoId = draft.track.videoId,
                                 lyrics = lyrics,
                                 format = format,

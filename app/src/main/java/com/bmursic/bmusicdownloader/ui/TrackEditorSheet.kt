@@ -24,13 +24,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -61,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import com.bmursic.bmusicdownloader.core.model.AudioFormat
 import com.bmursic.bmusicdownloader.core.text.OutputNaming
 import com.bmursic.bmusicdownloader.data.CoverChoice
+import com.bmursic.bmusicdownloader.data.DEFAULT_ALBUM
 import com.bmursic.bmusicdownloader.data.LyricsChoice
 import com.bmursic.bmusicdownloader.data.TrackDraft
 import com.bmursic.bmusicdownloader.ui.components.TrackArtwork
@@ -78,12 +85,22 @@ fun TrackEditorSheet(
     onDismiss: () -> Unit,
     onRequestCustomCover: (String) -> Unit,
     onRequestLyricsFile: (String) -> Unit,
+    onRequestCoverCrop: (String, CoverChoice, String) -> Unit,
+    onResetCacheCoverCrop: (String) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var outputName by rememberSaveable(draft.id) { mutableStateOf(draft.outputName) }
     var selected by rememberSaveable(draft.id) { mutableStateOf(draft.selected) }
     var coverChoice by rememberSaveable(draft.id) { mutableStateOf(draft.coverChoice) }
     var lyricsChoice by rememberSaveable(draft.id) { mutableStateOf(draft.lyricsChoice) }
+    var metadataExpanded by rememberSaveable(draft.id) {
+        mutableStateOf(
+            draft.metadataTitleOverride != null || draft.metadataArtistOverride != null || draft.metadataAlbumOverride != null,
+        )
+    }
+    var titleOverride by rememberSaveable(draft.id) { mutableStateOf(draft.metadataTitleOverride) }
+    var artistOverride by rememberSaveable(draft.id) { mutableStateOf(draft.metadataArtistOverride) }
+    var albumOverride by rememberSaveable(draft.id) { mutableStateOf(draft.metadataAlbumOverride) }
     val trimmedName = outputName.trim()
     val nameError = remember(trimmedName) { OutputNaming.validate(trimmedName) }
 
@@ -166,11 +183,25 @@ fun TrackEditorSheet(
                 suffix = { Text(".${format.extension}", color = colors.primary, fontWeight = FontWeight.SemiBold) },
                 isError = nameError != null,
                 supportingText = {
-                    Text(nameError ?: "同时作为音频标题保存；后缀随输出格式自动变化")
+                    Text(nameError ?: "只作为导出文件名；写入音频的歌曲标题可在下方高级选项中修改")
                 },
                 shape = RoundedCornerShape(20.dp),
                 textStyle = MaterialTheme.typography.titleMedium,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            )
+
+            Spacer(Modifier.height(10.dp))
+            AdvancedMetadataSection(
+                expanded = metadataExpanded,
+                onToggle = { metadataExpanded = !metadataExpanded },
+                filename = trimmedName,
+                defaultArtist = draft.track.uploader.trim(),
+                titleOverride = titleOverride,
+                artistOverride = artistOverride,
+                albumOverride = albumOverride,
+                onTitleOverrideChange = { titleOverride = it },
+                onArtistOverrideChange = { artistOverride = it },
+                onAlbumOverrideChange = { albumOverride = it },
             )
 
             Spacer(Modifier.height(14.dp))
@@ -183,11 +214,11 @@ fun TrackEditorSheet(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (draft.track.coverPath != null) {
                     CoverOptionCard(
-                        label = "缓存封面",
+                        label = if (draft.cacheCoverCropPath != null) "缓存·已裁剪" else "缓存封面",
                         selected = coverChoice == CoverChoice.CACHE,
                         onClick = { coverChoice = CoverChoice.CACHE },
                         modifier = Modifier.weight(1f),
-                        artworkPath = draft.track.coverPath,
+                        artworkPath = draft.cacheCoverCropPath ?: draft.track.coverPath,
                     )
                 }
                 CoverOptionCard(
@@ -209,6 +240,38 @@ fun TrackEditorSheet(
                     icon = Icons.Rounded.Block,
                 )
             }
+            val activeCoverPath = when (coverChoice) {
+                CoverChoice.CACHE -> draft.track.coverPath
+                CoverChoice.CUSTOM -> draft.customCoverPath
+                CoverChoice.NONE -> null
+            }
+            if (activeCoverPath != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { onRequestCoverCrop(draft.id, coverChoice, activeCoverPath) },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        Icon(Icons.Rounded.Crop, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            when {
+                                coverChoice == CoverChoice.CACHE && draft.cacheCoverCropPath != null -> "重新裁剪封面"
+                                coverChoice == CoverChoice.CUSTOM -> "裁剪自定义封面"
+                                else -> "裁剪缓存封面"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    if (coverChoice == CoverChoice.CACHE && draft.cacheCoverCropPath != null) {
+                        TextButton(
+                            onClick = { onResetCacheCoverCrop(draft.id) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text("恢复原封面", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
             if (draft.customCoverPath != null) {
                 TextButton(
                     onClick = { onRequestCustomCover(draft.id) },
@@ -216,6 +279,13 @@ fun TrackEditorSheet(
                 ) {
                     Text("更换自定义图片", style = MaterialTheme.typography.labelMedium)
                 }
+            }
+            if (coverChoice == CoverChoice.CACHE && draft.cacheCoverCropPath != null) {
+                Text(
+                    "当前使用裁剪后的缓存封面；原缓存图片不会被修改。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
             }
             if (!embedCover) {
                 Text(
@@ -271,7 +341,17 @@ fun TrackEditorSheet(
                                     LyricsChoice.NONE -> LyricsChoice.NONE
                                 },
                                 customCoverPath = draft.customCoverPath,
+                                cacheCoverCropPath = draft.cacheCoverCropPath,
                                 customLyrics = draft.customLyrics,
+                                metadataTitleOverride = cleanMetadata(titleOverride)?.takeIf {
+                                    it.isNotEmpty() && it != trimmedName
+                                },
+                                metadataArtistOverride = cleanMetadata(artistOverride)?.takeIf {
+                                    it != draft.track.uploader.trim()
+                                },
+                                metadataAlbumOverride = cleanMetadata(albumOverride)?.takeIf {
+                                    it != DEFAULT_ALBUM
+                                },
                             ),
                         )
                     },
@@ -287,6 +367,119 @@ fun TrackEditorSheet(
             Spacer(Modifier.height(6.dp))
         }
     }
+}
+
+@Composable
+private fun AdvancedMetadataSection(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    filename: String,
+    defaultArtist: String,
+    titleOverride: String?,
+    artistOverride: String?,
+    albumOverride: String?,
+    onTitleOverrideChange: (String?) -> Unit,
+    onArtistOverrideChange: (String?) -> Unit,
+    onAlbumOverrideChange: (String?) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surfaceContainerLow,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 13.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Tune, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("高级选项", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                Text(
+                    if (expanded) "仅改变写入音频的标签，不会重命名文件" else "歌曲标题、艺术家、专辑标签",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            Icon(
+                if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "收起高级选项" else "展开高级选项",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+    if (expanded) {
+        Spacer(Modifier.height(10.dp))
+        MetadataField(
+            value = titleOverride ?: filename,
+            onValueChange = onTitleOverrideChange,
+            label = "歌曲标题",
+            supporting = "写入 title 标签；留空或恢复默认时跟随导出文件名",
+            onReset = if (titleOverride != null) ({ onTitleOverrideChange(null) }) else null,
+        )
+        Spacer(Modifier.height(4.dp))
+        MetadataField(
+            value = artistOverride ?: defaultArtist,
+            onValueChange = onArtistOverrideChange,
+            label = "艺术家",
+            supporting = if (defaultArtist.isBlank()) {
+                "缓存未提供艺术家；留空则不写入 artist 标签"
+            } else {
+                "缓存默认：$defaultArtist；清空后不写入 artist 标签"
+            },
+            onReset = if (artistOverride != null) ({ onArtistOverrideChange(null) }) else null,
+        )
+        Spacer(Modifier.height(4.dp))
+        MetadataField(
+            value = albumOverride ?: DEFAULT_ALBUM,
+            onValueChange = onAlbumOverrideChange,
+            label = "专辑",
+            supporting = "留空则不写入 album 标签",
+            onReset = if (albumOverride != null) ({ onAlbumOverrideChange(null) }) else null,
+        )
+        Spacer(Modifier.height(2.dp))
+    }
+}
+
+@Composable
+private fun MetadataField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    supporting: String,
+    onReset: (() -> Unit)?,
+) {
+    val colors = MaterialTheme.colorScheme
+    OutlinedTextField(
+        value = value,
+        onValueChange = { input ->
+            if (input.length <= 120) onValueChange(input.replace('\n', ' ').replace('\r', ' '))
+        },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text(label) },
+        supportingText = { Text(supporting) },
+        trailingIcon = if (onReset != null) {
+            {
+                IconButton(onClick = onReset, modifier = Modifier.size(38.dp)) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "恢复默认$label", modifier = Modifier.size(19.dp))
+                }
+            }
+        } else null,
+        shape = RoundedCornerShape(20.dp),
+        textStyle = MaterialTheme.typography.titleSmall,
+    )
+}
+
+private fun cleanMetadata(raw: String?): String? {
+    if (raw == null) return null
+    return raw.replace(Regex("[\\u0000-\\u001F\\u007F]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
 }
 
 @Composable
